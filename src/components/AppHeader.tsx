@@ -16,16 +16,23 @@ import { getStatusColor } from '../utils/statusColors';
 import {
   HIDDEN_DASHBOARD_SUMMARY_STATUSES,
   isHiddenDashboardSummaryStatus,
+  sortDashboardStatusCounts,
 } from '../utils/statusOptions';
 import { isQuickSearchShortcut } from '../utils/keyboardShortcuts';
 import { AnimatedCount } from './AnimatedCount';
 
-export { HIDDEN_DASHBOARD_SUMMARY_STATUSES, isHiddenDashboardSummaryStatus };
+export {
+  HIDDEN_DASHBOARD_SUMMARY_STATUSES,
+  isHiddenDashboardSummaryStatus,
+  sortDashboardStatusCounts,
+};
 
 export function filterVisibleDashboardStatusCounts<T extends { name: string }>(
-  statusCounts: T[]
+  statusCounts: readonly T[]
 ): T[] {
-  return statusCounts.filter((st) => !isHiddenDashboardSummaryStatus(st.name));
+  return sortDashboardStatusCounts(
+    statusCounts.filter((st) => !isHiddenDashboardSummaryStatus(st.name))
+  );
 }
 
 export interface StatusSummaryButtonAppearance {

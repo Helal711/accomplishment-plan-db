@@ -41,6 +41,19 @@ export function isHiddenDashboardSummaryStatus(statusName: string | undefined | 
 }
 
 /**
+ * Returns a new array of Dashboard status filter items sorted in ascending
+ * case-insensitive alphabetical order (A–Z) by displayed status name,
+ * without mutating the input array or altering status names.
+ */
+export function sortDashboardStatusCounts<T extends { name: string }>(
+  statusCounts: readonly T[]
+): T[] {
+  return [...statusCounts].sort((a, b) =>
+    a.name.trim().localeCompare(b.name.trim(), undefined, { sensitivity: 'base' })
+  );
+}
+
+/**
  * Combines status candidates in order with case-insensitive deduplication,
  * excluding the four removed Task Status options.
  */
