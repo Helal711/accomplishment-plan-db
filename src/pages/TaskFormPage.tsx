@@ -877,6 +877,15 @@ export const TaskFormPage: React.FC = () => {
               </div>
             </div>
 
+            {/* 2c. Collapsible Items Details Card (New Task & Update Task only) */}
+            <ItemsDetailsCard
+              rows={itemsDetailsRows}
+              disabled={saving || confirmingDoneUpdate}
+              onAddRow={handleAddItemDetailRow}
+              onRemoveRow={handleRemoveItemDetailRow}
+              onChangeField={handleChangeItemDetailField}
+            />
+
             {/* 3. Priority Selection (High, Med, Low pills) */}
             <div>
               <label className="block text-xs font-bold text-gray-800 uppercase tracking-wide mb-2">
@@ -1138,15 +1147,6 @@ export const TaskFormPage: React.FC = () => {
                 className="w-full px-3.5 py-2.5 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-app-primary focus:border-transparent transition-all"
               />
             </div>
-
-            {/* 9. Collapsible Items Details Card (New Task & Update Task only) */}
-            <ItemsDetailsCard
-              rows={itemsDetailsRows}
-              disabled={saving || confirmingDoneUpdate}
-              onAddRow={handleAddItemDetailRow}
-              onRemoveRow={handleRemoveItemDetailRow}
-              onChangeField={handleChangeItemDetailField}
-            />
 
             {/* Submit Action Button matching Android */}
             <div className="pt-2">
