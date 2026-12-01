@@ -4,6 +4,7 @@ import {
   EditableItemDetailField,
   EditableItemDetailRow,
   countFilledItemDetailRows,
+  getSelectableUnitOptions,
 } from '../utils/itemsDetails';
 
 interface ItemsDetailsCardProps {
@@ -96,7 +97,7 @@ export const ItemsDetailsCard: React.FC<ItemsDetailsCardProps> = ({
                   </th>
                   <th
                     scope="col"
-                    className="w-[105px] px-2 py-2 text-[11px] font-bold text-gray-700 whitespace-nowrap"
+                    className="w-[125px] min-w-[120px] px-2 py-2 text-[11px] font-bold text-gray-700 whitespace-nowrap"
                   >
                     Unit/UoM
                   </th>
@@ -147,16 +148,25 @@ export const ItemsDetailsCard: React.FC<ItemsDetailsCardProps> = ({
 
                     {/* 3. Unit/UoM */}
                     <td className="px-1.5 py-1.5 align-middle">
-                      <input
-                        type="text"
+                      <select
                         value={row.unit}
                         disabled={disabled}
                         onChange={(e) => onChangeField(index, 'unit', e.target.value)}
                         aria-label={`Item ${row.slNo} Unit/UoM`}
-                        data-testid={`item-unit-input-${index + 1}`}
-                        placeholder="e.g. Pcs, Kg"
-                        className="w-full px-2.5 py-1.5 text-xs sm:text-sm bg-white border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-app-primary/30 focus:border-app-primary disabled:bg-gray-50"
-                      />
+                        data-testid={`item-unit-select-${index + 1}`}
+                        className={`w-full px-2 py-1.5 text-xs sm:text-sm bg-white border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-app-primary/30 focus:border-app-primary disabled:bg-gray-50 ${
+                          row.unit ? 'text-gray-900' : 'text-gray-400'
+                        }`}
+                      >
+                        <option value="" className="text-gray-500">
+                          Select Unit
+                        </option>
+                        {getSelectableUnitOptions(row.unit).map((unitOption) => (
+                          <option key={unitOption} value={unitOption} className="text-gray-900">
+                            {unitOption}
+                          </option>
+                        ))}
+                      </select>
                     </td>
 
                     {/* 4. Required Qty */}

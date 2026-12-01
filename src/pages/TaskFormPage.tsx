@@ -767,15 +767,6 @@ export const TaskFormPage: React.FC = () => {
               </div>
             </div>
 
-            {/* 2a. Collapsible Items Details Card (New Task & Update Task only) */}
-            <ItemsDetailsCard
-              rows={itemsDetailsRows}
-              disabled={saving || confirmingDoneUpdate}
-              onAddRow={handleAddItemDetailRow}
-              onRemoveRow={handleRemoveItemDetailRow}
-              onChangeField={handleChangeItemDetailField}
-            />
-
             {/* 2b. Optional Purchase Calculation Fields (Unit Price, Total Quantity, Purchased Amount) */}
             <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -885,6 +876,15 @@ export const TaskFormPage: React.FC = () => {
                 />
               </div>
             </div>
+
+            {/* 2c. Collapsible Items Details Card (New Task & Update Task only) */}
+            <ItemsDetailsCard
+              rows={itemsDetailsRows}
+              disabled={saving || confirmingDoneUpdate}
+              onAddRow={handleAddItemDetailRow}
+              onRemoveRow={handleRemoveItemDetailRow}
+              onChangeField={handleChangeItemDetailField}
+            />
 
             {/* 3. Priority Selection (High, Med, Low pills) */}
             <div>

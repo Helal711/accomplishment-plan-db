@@ -6,6 +6,57 @@ export interface EditableItemDetailRow extends TaskItemDetailRow {
 
 export type EditableItemDetailField = 'itemName' | 'unit' | 'requiredQty' | 'remarks';
 
+/**
+ * Predefined Unit/UoM dropdown options for the Items Details table,
+ * preserving exact user-specified spelling, capitalization, and order
+ * (deduplicating the repeated "Nos" entry).
+ */
+export const ITEM_UNIT_OPTIONS: readonly string[] = [
+  'Ea',
+  'Pcs',
+  'Kg',
+  'Ft.',
+  'Nos',
+  'Sft',
+  'Cft',
+  'Rft',
+  'Set',
+  'Litter',
+  'Meter',
+  'Yard',
+  'Inches',
+  'Bag',
+  'Box',
+  'Coil',
+  'Can',
+  'Job',
+  'Roll',
+  'Gallon',
+  'Drum',
+  'Cartoon',
+  'Book',
+  'Pair',
+  'Cylinder',
+  'Gram',
+  'Pkt',
+  'Day',
+  'Truck',
+  'Pack',
+  'Role',
+] as const;
+
+/**
+ * Returns the selectable Unit/UoM options for a row.
+ * Preserves any previously saved custom/legacy unit value so Update Task always restores it.
+ */
+export function getSelectableUnitOptions(currentUnit?: string): string[] {
+  const trimmed = String(currentUnit ?? '').trim();
+  if (trimmed && !ITEM_UNIT_OPTIONS.includes(trimmed)) {
+    return [trimmed, ...ITEM_UNIT_OPTIONS];
+  }
+  return [...ITEM_UNIT_OPTIONS];
+}
+
 let nextRowKeyCounter = 1;
 
 function generateRowKey(): string {
