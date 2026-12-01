@@ -20,6 +20,7 @@ import {
   addTask,
   updateTask,
   deleteTask,
+  getTaskById,
   subscribeToAccounts,
   subscribeToStatuses,
   subscribeToCategories,
@@ -66,6 +67,18 @@ import {
   calculatePurchasedAmount,
 } from '../utils/purchaseAmount';
 import { formatIsoDateToDisplay, parseDisplayDateToIso } from '../utils/dateUtils';
+import { ItemsDetailsCard } from '../components/ItemsDetailsCard';
+import {
+  EditableItemDetailField,
+  EditableItemDetailRow,
+  addItemDetailRow,
+  initEditableItemDetailRows,
+  prepareItemDetailRowsForSave,
+  removeItemDetailRow,
+  sanitizeSavedItemDetailRows,
+  serializeItemDetailsForSnapshot,
+  updateItemDetailRow,
+} from '../utils/itemsDetails';
 
 export const TaskFormPage: React.FC = () => {
   const { taskId } = useParams<{ taskId: string }>();
@@ -99,7 +112,10 @@ export const TaskFormPage: React.FC = () => {
   const [status, setStatus] = useState(initialTask?.status || 'Draft Ready');
   const [category, setCategory] = useState(initialTask?.category || 'Materials');
   const [remarks, setRemarks] = useState(initialTask?.remarks || '');
-  const [monthYear] = useState(initialTask?.monthYear || initialMonth);
+  const [itemsDetailsRows, setItemsDetailsRows] = useState<EditableItemDetailRow[]>(() =>
+    initEditableItemDetailRows(initialTask?.itemsDetails)
+  );
+  const [monthYear, setMonthYear] = useState(initialTask?.monthYear || initialMonth);
   const [taskNumber, setTaskNumber] = useState(initialTask?.taskNumber || 1);
   const [originalSnapshot, setOriginalSnapshot] = useState<EditableTaskSnapshot>(() => {
     const initPurchase = initPurchaseAmountState(initialTask);
@@ -119,6 +135,9 @@ export const TaskFormPage: React.FC = () => {
       category: initialTask?.category || 'Materials',
       status: initialTask?.status || 'Draft Ready',
       remarks: initialTask?.remarks || '',
+      itemsDetailsJson: serializeItemDetailsForSnapshot(
+        sanitizeSavedItemDetailRows(initialTask?.itemsDetails)
+      ),
     });
   });
   const [pendingDoneUpdate, setPendingDoneUpdate] = useState<{
@@ -174,6 +193,61 @@ export const TaskFormPage: React.FC = () => {
       });
     }
   }, [isNew, currentUser, monthYear]);
+
+  // Fallback load from Firestore when opening an existing task URL directly (without router state)
+  useEffect(() => {
+    if (isNew || initialTask || !taskId || !currentUser) return;
+    let active = true;
+    getTaskById(taskId)
+      .then((fetched) => {
+        if (!active || !fetched) return;
+        const initPurchase = initPurchaseAmountState(fetched);
+        const cleanedAmount = fetched.amount ? fetched.amount.replace(/\s*TK/i, '') : '';
+        const sanitizedItems = sanitizeSavedItemDetailRows(fetched.itemsDetails);
+        setDescription(fetched.description || '');
+        setAmount(cleanedAmount);
+        setPurchaseState(initPurchase);
+        setSupplierName(fetched.supplierName || '');
+        setPriority(fetched.priority || 'High');
+        setUnit(fetched.unit || 'Unit-1');
+        setPaymentMode(fetched.paymentMode || 'Cash');
+        setExpectedDate(fetched.expectedDate || '');
+        setAccountName(fetched.accountName || 'M_Supply expenses(Other)');
+        setAccountCode(fetched.accountCode || '4532154');
+        setStatus(fetched.status || 'Draft Ready');
+        setCategory(fetched.category || 'Materials');
+        setRemarks(fetched.remarks || '');
+        setMonthYear(fetched.monthYear || initialMonth);
+        setTaskNumber(fetched.taskNumber || 1);
+        setItemsDetailsRows(initEditableItemDetailRows(sanitizedItems));
+        setOriginalSnapshot(
+          normalizeEditableTaskSnapshot({
+            description: fetched.description || '',
+            amount: cleanedAmount,
+            unitPrice: initPurchase.unitPrice,
+            totalQuantity: initPurchase.totalQuantity,
+            purchasedAmount: initPurchase.purchasedAmount,
+            supplierName: fetched.supplierName || '',
+            priority: fetched.priority || 'High',
+            unit: fetched.unit || 'Unit-1',
+            paymentMode: fetched.paymentMode || 'Cash',
+            expectedDate: fetched.expectedDate || '',
+            accountName: fetched.accountName || 'M_Supply expenses(Other)',
+            accountCode: fetched.accountCode || '4532154',
+            category: fetched.category || 'Materials',
+            status: fetched.status || 'Draft Ready',
+            remarks: fetched.remarks || '',
+            itemsDetailsJson: serializeItemDetailsForSnapshot(sanitizedItems),
+          })
+        );
+      })
+      .catch((err) => {
+        console.error('Failed to load task details:', err);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isNew, initialTask, taskId, currentUser, initialMonth]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -268,6 +342,12 @@ export const TaskFormPage: React.FC = () => {
     setStatus(originalSnapshot.status);
     setCategory(originalSnapshot.category);
     setRemarks(originalSnapshot.remarks);
+    try {
+      const parsedItems = JSON.parse(originalSnapshot.itemsDetailsJson || '[]');
+      setItemsDetailsRows(initEditableItemDetailRows(parsedItems));
+    } catch {
+      setItemsDetailsRows(initEditableItemDetailRows([]));
+    }
   };
 
   const handleConfirmDoneUpdate = async () => {
@@ -312,7 +392,26 @@ export const TaskFormPage: React.FC = () => {
       category,
       status,
       remarks,
+      itemsDetailsJson: serializeItemDetailsForSnapshot(
+        prepareItemDetailRowsForSave(itemsDetailsRows)
+      ),
     });
+
+  const handleAddItemDetailRow = () => {
+    setItemsDetailsRows((prev) => addItemDetailRow(prev));
+  };
+
+  const handleRemoveItemDetailRow = (index: number) => {
+    setItemsDetailsRows((prev) => removeItemDetailRow(prev, index));
+  };
+
+  const handleChangeItemDetailField = (
+    index: number,
+    field: EditableItemDetailField,
+    value: string
+  ) => {
+    setItemsDetailsRows((prev) => updateItemDetailRow(prev, index, field, value));
+  };
 
   const submitTaskForm = async () => {
     if (submitLockRef.current || saving || confirmingDoneUpdate || pendingDoneUpdate) return;
@@ -354,6 +453,7 @@ export const TaskFormPage: React.FC = () => {
     const cleanedTotalQuantity = purchaseState.totalQuantity.trim();
     const cleanedPurchasedAmount = purchaseState.purchasedAmount.trim();
     const cleanedSupplierName = supplierName.trim();
+    const preparedItemsDetails = prepareItemDetailRowsForSave(itemsDetailsRows);
 
     if (!isNew) {
       const updatePayload: Partial<TaskItem> = {
@@ -372,6 +472,7 @@ export const TaskFormPage: React.FC = () => {
         accountCode: finalAccountCode,
         category,
         remarks: remarks.trim(),
+        itemsDetails: preparedItemsDetails,
       };
 
       const editedSnapshot = normalizeEditableTaskSnapshot({
@@ -390,6 +491,7 @@ export const TaskFormPage: React.FC = () => {
         category: updatePayload.category,
         status: updatePayload.status,
         remarks: updatePayload.remarks,
+        itemsDetailsJson: serializeItemDetailsForSnapshot(preparedItemsDetails),
       });
 
       if (requiresDoneTaskUpdateConfirmation(originalSnapshot, editedSnapshot)) {
@@ -438,6 +540,7 @@ export const TaskFormPage: React.FC = () => {
         category,
         remarks: remarks.trim(),
         monthYear,
+        ...(preparedItemsDetails.length > 0 ? { itemsDetails: preparedItemsDetails } : {}),
       });
       showSuccessAndNavigate('Task Created Successfully!');
     } catch (err: any) {
@@ -1022,7 +1125,7 @@ export const TaskFormPage: React.FC = () => {
               </div>
             </div>
 
-            {/* 7. Remarks */}
+            {/* 8. Remarks */}
             <div>
               <label className="block text-xs font-bold text-gray-800 uppercase tracking-wide mb-1.5">
                 Remarks / Notes
@@ -1035,6 +1138,15 @@ export const TaskFormPage: React.FC = () => {
                 className="w-full px-3.5 py-2.5 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-app-primary focus:border-transparent transition-all"
               />
             </div>
+
+            {/* 9. Collapsible Items Details Card (New Task & Update Task only) */}
+            <ItemsDetailsCard
+              rows={itemsDetailsRows}
+              disabled={saving || confirmingDoneUpdate}
+              onAddRow={handleAddItemDetailRow}
+              onRemoveRow={handleRemoveItemDetailRow}
+              onChangeField={handleChangeItemDetailField}
+            />
 
             {/* Submit Action Button matching Android */}
             <div className="pt-2">

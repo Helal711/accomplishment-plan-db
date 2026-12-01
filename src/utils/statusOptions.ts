@@ -84,6 +84,7 @@ export interface EditableTaskSnapshot {
   category: string;
   status: string;
   remarks: string;
+  itemsDetailsJson?: string;
 }
 
 export function normalizeEditableTaskSnapshot(
@@ -105,6 +106,7 @@ export function normalizeEditableTaskSnapshot(
     category: String(input.category ?? '').trim(),
     status: String(input.status ?? '').trim(),
     remarks: String(input.remarks ?? '').trim(),
+    itemsDetailsJson: String(input.itemsDetailsJson ?? '[]'),
   };
 }
 

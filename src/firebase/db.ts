@@ -24,6 +24,7 @@ import {
   DEFAULT_STATUSES,
   DEFAULT_CATEGORIES,
 } from '../types';
+import { sanitizeSavedItemDetailRows } from '../utils/itemsDetails';
 
 /**
  * Diagnostic logger that safely logs collection, operation, auth UID, and payload ownerUid.
@@ -79,6 +80,83 @@ export function sortTasksDeterministically(tasks: TaskItem[]): TaskItem[] {
   });
 }
 
+function mapTaskDocumentData(
+  docId: string,
+  data: Record<string, any>,
+  fallbackUid: string,
+  fallbackMonthYear: string = ''
+): TaskItem {
+  const firstNonEmptyString = (...candidates: unknown[]): string => {
+    for (const candidate of candidates) {
+      if (candidate === null || candidate === undefined) continue;
+      const text = String(candidate).trim();
+      if (text.length > 0) return text;
+    }
+    return '';
+  };
+
+  const rawTaskNum = data.taskNumber;
+  // Strictly validate taskNumber. If invalid, preserve raw value or default safely without silently converting
+  const validatedNum = sanitizeTaskNumber(rawTaskNum);
+  const parsedTaskNumber =
+    validatedNum ??
+    (typeof rawTaskNum === 'number' && Number.isFinite(rawTaskNum) ? Math.floor(rawTaskNum) : 0);
+
+  return {
+    id: docId,
+    ownerUid: data.ownerUid || fallbackUid,
+    taskNumber: parsedTaskNumber,
+    description: data.description || '',
+    amount: data.amount || '',
+    paymentMode: firstNonEmptyString(data.paymentMode, data.payment_mode, data.paymentType) || 'Cash',
+    unit: data.unit || 'Unit-1',
+    priority: data.priority || 'High',
+    status: data.status || 'Draft Ready',
+    expectedDate:
+      typeof data.expectedDate === 'string'
+        ? data.expectedDate
+        : firstNonEmptyString(data.expectedDate, data.expected_date),
+    accountName: data.accountName || 'Civil Maintenance',
+    accountCode: data.accountCode || 'ACC-CM101',
+    category: data.category || '',
+    remarks: data.remarks || '',
+    monthYear: data.monthYear || fallbackMonthYear,
+    unitPrice: firstNonEmptyString(data.unitPrice, data.unit_price),
+    totalQuantity: firstNonEmptyString(data.totalQuantity, data.total_quantity),
+    purchasedAmount: firstNonEmptyString(
+      data.purchasedAmount,
+      data.purchased_amount,
+      data.purchaseAmount,
+      data.purchase_amount
+    ),
+    supplierName: firstNonEmptyString(
+      data.supplierName,
+      data.supplier_name,
+      data.supplier
+    ),
+    itemsDetails: sanitizeSavedItemDetailRows(data.itemsDetails),
+    createdAt: data.createdAt,
+    updatedAt: data.updatedAt,
+  };
+}
+
+// Fetch a single task owned by the signed-in user (used as fallback on direct Update Task URL loads)
+export async function getTaskById(taskId: string): Promise<TaskItem | null> {
+  const currentAuthUid = auth.currentUser?.uid;
+  if (!currentAuthUid || !taskId) return null;
+
+  logFirestoreOp('Tasks', 'get', currentAuthUid, taskId);
+  const docSnap = await getDoc(doc(db, 'Tasks', taskId));
+  if (!docSnap.exists()) return null;
+
+  const data = docSnap.data();
+  if (data.ownerUid && data.ownerUid !== currentAuthUid) {
+    return null;
+  }
+
+  return mapTaskDocumentData(docSnap.id, data, currentAuthUid);
+}
+
 // Subscribe to tasks for user and specific month
 export function subscribeToTasks(
   uid: string,
@@ -102,58 +180,9 @@ export function subscribeToTasks(
   return onSnapshot(
     q,
     (snapshot) => {
-      const firstNonEmptyString = (...candidates: unknown[]): string => {
-        for (const candidate of candidates) {
-          if (candidate === null || candidate === undefined) continue;
-          const text = String(candidate).trim();
-          if (text.length > 0) return text;
-        }
-        return '';
-      };
-
-      const items: TaskItem[] = snapshot.docs.map((docSnap) => {
-        const data = docSnap.data();
-        const rawTaskNum = data.taskNumber;
-        // Strictly validate taskNumber. If invalid, preserve raw value or default safely without silently converting
-        const validatedNum = sanitizeTaskNumber(rawTaskNum);
-        const parsedTaskNumber = validatedNum ?? (typeof rawTaskNum === 'number' && Number.isFinite(rawTaskNum) ? Math.floor(rawTaskNum) : 0);
-
-        return {
-          id: docSnap.id,
-          ownerUid: data.ownerUid || uid,
-          taskNumber: parsedTaskNumber,
-          description: data.description || '',
-          amount: data.amount || '',
-          paymentMode: firstNonEmptyString(data.paymentMode, data.payment_mode, data.paymentType) || 'Cash',
-          unit: data.unit || 'Unit-1',
-          priority: data.priority || 'High',
-          status: data.status || 'Draft Ready',
-          expectedDate:
-            typeof data.expectedDate === 'string'
-              ? data.expectedDate
-              : firstNonEmptyString(data.expectedDate, data.expected_date),
-          accountName: data.accountName || 'Civil Maintenance',
-          accountCode: data.accountCode || 'ACC-CM101',
-          category: data.category || '',
-          remarks: data.remarks || '',
-          monthYear: data.monthYear || monthYear,
-          unitPrice: firstNonEmptyString(data.unitPrice, data.unit_price),
-          totalQuantity: firstNonEmptyString(data.totalQuantity, data.total_quantity),
-          purchasedAmount: firstNonEmptyString(
-            data.purchasedAmount,
-            data.purchased_amount,
-            data.purchaseAmount,
-            data.purchase_amount
-          ),
-          supplierName: firstNonEmptyString(
-            data.supplierName,
-            data.supplier_name,
-            data.supplier
-          ),
-          createdAt: data.createdAt,
-          updatedAt: data.updatedAt,
-        };
-      });
+      const items: TaskItem[] = snapshot.docs.map((docSnap) =>
+        mapTaskDocumentData(docSnap.id, docSnap.data(), uid, monthYear)
+      );
 
       const sorted = sortTasksDeterministically(items);
       onUpdate(sorted);
@@ -370,9 +399,17 @@ export async function addTask(task: Omit<TaskItem, 'id'>): Promise<string> {
       allocatedTaskNumber = counterLast + 1;
 
       // 1. Create task document inside transaction (strip undefined optional fields safely)
-      const sanitizedTaskPayload = Object.fromEntries(
+      const sanitizedTaskPayload: Record<string, unknown> = Object.fromEntries(
         Object.entries(task).filter(([, value]) => value !== undefined)
       );
+      if ('itemsDetails' in sanitizedTaskPayload) {
+        const cleanedItems = sanitizeSavedItemDetailRows(sanitizedTaskPayload.itemsDetails);
+        if (cleanedItems.length > 0) {
+          sanitizedTaskPayload.itemsDetails = cleanedItems;
+        } else {
+          delete sanitizedTaskPayload.itemsDetails;
+        }
+      }
       transaction.set(newTaskRef, {
         ...sanitizedTaskPayload,
         ownerUid: currentAuthUid,
@@ -412,9 +449,12 @@ export async function updateTask(
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { id, ownerUid, taskNumber, ...rawUpdates } = updates;
-  const dataToUpdate = Object.fromEntries(
+  const dataToUpdate: Record<string, unknown> = Object.fromEntries(
     Object.entries(rawUpdates).filter(([, value]) => value !== undefined)
   );
+  if ('itemsDetails' in dataToUpdate) {
+    dataToUpdate.itemsDetails = sanitizeSavedItemDetailRows(dataToUpdate.itemsDetails);
+  }
   const docRef = doc(db, 'Tasks', taskId);
 
   await updateDoc(docRef, {

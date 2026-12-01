@@ -1,5 +1,13 @@
 export type Priority = 'High' | 'Med' | 'Low';
 
+export interface TaskItemDetailRow {
+  slNo: number;
+  itemName: string;
+  unit: string;
+  requiredQty: string;
+  remarks: string;
+}
+
 export interface TaskItem {
   id: string;
   ownerUid: string;
@@ -20,6 +28,7 @@ export interface TaskItem {
   totalQuantity?: string;
   purchasedAmount?: string;
   supplierName?: string;
+  itemsDetails?: TaskItemDetailRow[];
   createdAt?: any;
   updatedAt?: any;
 }
