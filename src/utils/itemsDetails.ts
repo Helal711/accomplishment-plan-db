@@ -8,51 +8,54 @@ export type EditableItemDetailField = 'itemName' | 'unit' | 'requiredQty' | 'rem
 
 /**
  * Predefined Unit/UoM dropdown options for the Items Details table,
- * preserving exact user-specified spelling, capitalization, and order
- * (deduplicating the repeated "Nos" entry).
+ * sorted in ascending alphabetical order (A–Z) while preserving exact
+ * spelling, capitalization, and all 32 entries (including both "Nos" entries).
  */
 export const ITEM_UNIT_OPTIONS: readonly string[] = [
-  'Ea',
-  'Pcs',
-  'Kg',
-  'Ft.',
-  'Nos',
-  'Sft',
+  'Bag',
+  'Book',
+  'Box',
+  'Can',
+  'Cartoon',
   'Cft',
-  'Rft',
-  'Set',
+  'Coil',
+  'Cylinder',
+  'Day',
+  'Drum',
+  'Ea',
+  'Ft.',
+  'Gallon',
+  'Gram',
+  'Inches',
+  'Job',
+  'Kg',
   'Litter',
   'Meter',
-  'Yard',
-  'Inches',
-  'Bag',
-  'Box',
-  'Coil',
-  'Can',
-  'Job',
-  'Roll',
-  'Gallon',
-  'Drum',
-  'Cartoon',
-  'Book',
-  'Pair',
-  'Cylinder',
-  'Gram',
-  'Pkt',
-  'Day',
-  'Truck',
+  'Nos',
+  'Nos',
   'Pack',
+  'Pair',
+  'Pcs',
+  'Pkt',
+  'Rft',
   'Role',
+  'Roll',
+  'Set',
+  'Sft',
+  'Truck',
+  'Yard',
 ] as const;
 
 /**
- * Returns the selectable Unit/UoM options for a row.
+ * Returns the selectable Unit/UoM options for a row in ascending A–Z order.
  * Preserves any previously saved custom/legacy unit value so Update Task always restores it.
  */
 export function getSelectableUnitOptions(currentUnit?: string): string[] {
   const trimmed = String(currentUnit ?? '').trim();
   if (trimmed && !ITEM_UNIT_OPTIONS.includes(trimmed)) {
-    return [trimmed, ...ITEM_UNIT_OPTIONS];
+    return [...ITEM_UNIT_OPTIONS, trimmed].sort((a, b) =>
+      a.localeCompare(b, undefined, { sensitivity: 'base' })
+    );
   }
   return [...ITEM_UNIT_OPTIONS];
 }

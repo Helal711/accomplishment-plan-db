@@ -161,8 +161,12 @@ export const ItemsDetailsCard: React.FC<ItemsDetailsCardProps> = ({
                         <option value="" className="text-gray-500">
                           Select Unit
                         </option>
-                        {getSelectableUnitOptions(row.unit).map((unitOption) => (
-                          <option key={unitOption} value={unitOption} className="text-gray-900">
+                        {getSelectableUnitOptions(row.unit).map((unitOption, optIdx) => (
+                          <option
+                            key={`${unitOption}-${optIdx}`}
+                            value={unitOption}
+                            className="text-gray-900"
+                          >
                             {unitOption}
                           </option>
                         ))}
