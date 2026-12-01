@@ -41,16 +41,72 @@ export function isHiddenDashboardSummaryStatus(statusName: string | undefined | 
 }
 
 /**
- * Returns a new array of Dashboard status filter items sorted in ascending
- * case-insensitive alphabetical order (A–Z) by displayed status name,
- * without mutating the input array or altering status names.
+ * Fixed custom display sequence for Dashboard Status Filter Buttons (row-by-row,
+ * left-to-right across the 5-column Desktop grid; same reading order on Mobile & Android WebView).
+ */
+export const DASHBOARD_STATUS_FILTER_ORDER: readonly string[] = [
+  // Row 1
+  'Advance Draft Ready',
+  'Advance Ready',
+  'Advance Done',
+  'Payment Approval Ready',
+  'Approval Draft Ready',
+  // Row 2
+  'Approval in Audit',
+  'Approval in Audit (HOD)',
+  'Approval in Accounts',
+  'Waiting for CFO Sign',
+  'Waiting for MD Sign',
+  // Row 3
+  'WO Done',
+  'Done',
+  'Done from HOD',
+  'Payment Pending',
+  'Pending',
+  // Row 4
+  'Hold from CFO',
+  'Hold from MD',
+  'Cancel from HOD',
+  'Cancel from CFO',
+  'Cancel from MD',
+  // Row 5
+  'Draft Ready',
+  'In Progress',
+  'Next Month',
+  'No Need',
+  'Cancelled',
+  // Row 6
+  'Unavailable',
+] as const;
+
+const DASHBOARD_STATUS_ORDER_INDEX: ReadonlyMap<string, number> = new Map(
+  DASHBOARD_STATUS_FILTER_ORDER.map((name, index) => [normalizeStatusKey(name), index])
+);
+
+/**
+ * Returns a new array of Dashboard status filter items arranged in the exact
+ * fixed custom sequence defined by DASHBOARD_STATUS_FILTER_ORDER, without
+ * mutating the input array or adding, removing, or renaming any status.
+ * Any extra custom statuses outside the fixed list preserve their original relative order at the end.
  */
 export function sortDashboardStatusCounts<T extends { name: string }>(
   statusCounts: readonly T[]
 ): T[] {
-  return [...statusCounts].sort((a, b) =>
-    a.name.trim().localeCompare(b.name.trim(), undefined, { sensitivity: 'base' })
-  );
+  return statusCounts
+    .map((item, originalIndex) => ({
+      item,
+      originalIndex,
+      rank: DASHBOARD_STATUS_ORDER_INDEX.get(normalizeStatusKey(item.name)),
+    }))
+    .sort((a, b) => {
+      if (a.rank !== undefined && b.rank !== undefined) {
+        return a.rank - b.rank;
+      }
+      if (a.rank !== undefined) return -1;
+      if (b.rank !== undefined) return 1;
+      return a.originalIndex - b.originalIndex;
+    })
+    .map((entry) => entry.item);
 }
 
 /**

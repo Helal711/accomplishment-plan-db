@@ -97,11 +97,46 @@
     color 160ms ease;
 }
 
+/* Responsive CSS Grid for Dashboard Status Filter Buttons:
+   - Mobile (<640px): 3 equal columns (2 on ultra-narrow <=340px)
+   - Small tablet (640px–767px): 4 equal columns
+   - Desktop (>=768px): exactly 5 equal-width columns */
+.status-filter-grid {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+}
+
+@media (max-width: 340px) {
+  .status-filter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 640px) {
+  .status-filter-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+}
+
+@media (min-width: 768px) {
+  .status-filter-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+  }
+}
+
 /* Compact Status Filter Bar inside Android WebView across all device widths & orientations */
 [data-testid='status-summary-bar'][data-android-webview='true'] {
   padding: 3px 6px;
-  column-gap: 3px;
-  row-gap: 2px;
+  gap: 3px;
+}
+
+[data-android-webview='true'] .status-filter-grid {
+  gap: 3px;
 }
 
 [data-android-webview='true'] .status-filter-pill {
@@ -119,7 +154,8 @@
 }
 
 [data-android-webview='true'] .status-filter-label {
-  max-width: 96px;
+  min-width: 0;
+  max-width: none;
 }
 
 [data-android-webview='true'] .status-filter-badge {

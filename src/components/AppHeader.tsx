@@ -14,6 +14,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { getStatusColor } from '../utils/statusColors';
 import {
+  DASHBOARD_STATUS_FILTER_ORDER,
   HIDDEN_DASHBOARD_SUMMARY_STATUSES,
   isHiddenDashboardSummaryStatus,
   sortDashboardStatusCounts,
@@ -22,6 +23,7 @@ import { isQuickSearchShortcut } from '../utils/keyboardShortcuts';
 import { AnimatedCount } from './AnimatedCount';
 
 export {
+  DASHBOARD_STATUS_FILTER_ORDER,
   HIDDEN_DASHBOARD_SUMMARY_STATUSES,
   isHiddenDashboardSummaryStatus,
   sortDashboardStatusCounts,
@@ -423,128 +425,143 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
         </div>
       </div>
 
-      {/* Subheader Status Filter Bar: Ultra-compact on Android WebView/Mobile (<640px), unchanged on Desktop (>=640px) */}
+      {/* Subheader Status Filter Bar: Full-width Total Items top row + responsive equal-column CSS Grid (5 cols Desktop, compact Mobile/Android WebView) */}
       <div className="bg-[#F8FAFC] border-b border-[#E5E7EB]">
         <div
           data-testid="status-summary-bar"
           data-android-webview={isAndroidWebView ? 'true' : undefined}
-          className="max-w-4xl mx-auto px-1.5 sm:px-4 py-[3px] sm:py-2 flex flex-wrap items-center gap-x-[3px] gap-y-[2px] sm:gap-2 overflow-x-hidden"
+          className="max-w-4xl mx-auto px-1.5 sm:px-4 py-[3px] sm:py-2 flex flex-col gap-[3px] sm:gap-1.5 overflow-x-hidden"
         >
-          {/* Total Items Button (Corporate Blue Theme) */}
-          <button
-            type="button"
-            title={`Total Items: ${totalCount}`}
-            onClick={() => onSelectStatus?.(null)}
-            aria-pressed={selectedStatus === null}
-            style={
-              {
-                '--pill-bg': selectedStatus === null ? '#1976D2' : '#EFF6FF',
-                '--pill-text': selectedStatus === null ? '#FFFFFF' : '#0D47A1',
-                '--pill-border': selectedStatus === null ? '#1976D2' : '#93C5FD',
-                '--pill-hover-bg': selectedStatus === null ? '#115293' : '#DBEAFE',
-                '--pill-hover-border': selectedStatus === null ? '#115293' : '#1976D2',
-              } as React.CSSProperties
-            }
-            className="status-filter-pill inline-flex items-center gap-[3px] sm:gap-1.5 px-[5px] sm:px-2.5 py-[1px] sm:py-1 h-[19px] sm:h-auto min-h-[19px] sm:min-h-[30px] max-w-full min-w-0 rounded-full text-[9px] sm:text-xs leading-none sm:leading-4 font-semibold border cursor-pointer"
-          >
-            <span className="whitespace-nowrap">Total Items:</span>
-            <span
-              style={{
-                backgroundColor: '#FFFFFF',
-                color: selectedStatus === null ? '#1976D2' : '#0D47A1',
-                borderColor: selectedStatus === null ? '#FFFFFF' : '#93C5FD',
-              }}
-              className="status-filter-badge px-[4px] sm:px-1.5 py-[1px] sm:py-0.5 rounded-full text-[7.5px] sm:text-[11px] font-bold leading-none border flex-shrink-0 transition-colors duration-150"
+          {/* Row 1: Total Items Button (Full-width centered, separate from custom-ordered grid below) */}
+          <div data-testid="status-total-items-row" className="w-full">
+            <button
+              type="button"
+              data-testid="status-total-items-btn"
+              title={`Total Items: ${totalCount}`}
+              onClick={() => onSelectStatus?.(null)}
+              aria-pressed={selectedStatus === null}
+              style={
+                {
+                  '--pill-bg': selectedStatus === null ? '#1976D2' : '#EFF6FF',
+                  '--pill-text': selectedStatus === null ? '#FFFFFF' : '#0D47A1',
+                  '--pill-border': selectedStatus === null ? '#1976D2' : '#93C5FD',
+                  '--pill-hover-bg': selectedStatus === null ? '#115293' : '#DBEAFE',
+                  '--pill-hover-border': selectedStatus === null ? '#115293' : '#1976D2',
+                } as React.CSSProperties
+              }
+              className="status-filter-pill w-full inline-flex items-center justify-center gap-1 sm:gap-2 px-[6px] sm:px-3 py-[1px] sm:py-1 h-[19px] sm:h-[30px] min-h-[19px] sm:min-h-[30px] min-w-0 rounded-md sm:rounded-lg text-[9px] sm:text-xs leading-none sm:leading-4 font-semibold border cursor-pointer"
             >
-              <AnimatedCount value={totalCount} />
-            </span>
-          </button>
+              <span className="whitespace-nowrap">Total Items:</span>
+              <span
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  color: selectedStatus === null ? '#1976D2' : '#0D47A1',
+                  borderColor: selectedStatus === null ? '#FFFFFF' : '#93C5FD',
+                }}
+                className="status-filter-badge px-[4px] sm:px-2 py-[1px] sm:py-0.5 rounded-full text-[7.5px] sm:text-[11px] font-bold leading-none border flex-shrink-0 tabular-nums transition-colors duration-150"
+              >
+                <AnimatedCount value={totalCount} />
+              </span>
+            </button>
+          </div>
 
-          {visibleStatusCounts.length > 0 ? (
-            visibleStatusCounts.map((st, idx) => {
-              const isActive =
-                !!selectedStatus &&
-                selectedStatus.trim().toLowerCase() === st.name.trim().toLowerCase();
-              const appearance = getStatusSummaryButtonAppearance(st.name, st.count, isActive);
+          {/* Row 2+: Remaining Status Filter Buttons in Fixed Custom Sequence CSS Grid (5 equal columns on Desktop, responsive on Mobile/Android WebView) */}
+          <div
+            data-testid="status-filter-grid"
+            className="status-filter-grid"
+          >
+            {visibleStatusCounts.length > 0 ? (
+              visibleStatusCounts.map((st, idx) => {
+                const isActive =
+                  !!selectedStatus &&
+                  selectedStatus.trim().toLowerCase() === st.name.trim().toLowerCase();
+                const appearance = getStatusSummaryButtonAppearance(st.name, st.count, isActive);
 
-              return (
-                <button
-                  key={st.name || idx}
-                  type="button"
-                  title={`${st.name}: ${st.count}`}
-                  onClick={() => onSelectStatus?.(isActive ? null : st.name)}
-                  aria-pressed={isActive}
-                  style={
-                    {
-                      '--pill-bg': appearance.backgroundColor,
-                      '--pill-text': appearance.textColor,
-                      '--pill-border': appearance.borderColor,
-                      '--pill-hover-bg': appearance.hoverBackgroundColor,
-                      '--pill-hover-border': appearance.hoverBorderColor,
-                    } as React.CSSProperties
-                  }
-                  className="status-filter-pill inline-flex items-center gap-[3px] sm:gap-1.5 px-[5px] sm:px-2.5 py-[1px] sm:py-1 h-[19px] sm:h-auto min-h-[19px] sm:min-h-[30px] max-w-full min-w-0 rounded-full text-[9px] sm:text-xs leading-none sm:leading-4 font-semibold border cursor-pointer"
-                >
-                  <span
-                    className="status-filter-dot w-[4px] h-[4px] sm:w-2 sm:h-2 rounded-full flex-shrink-0 transition-colors duration-150"
-                    style={{ backgroundColor: appearance.dotColor }}
-                    aria-hidden="true"
-                  />
-                  <span className="status-filter-label truncate max-w-[96px] sm:max-w-[210px]">{st.name}:</span>
-                  <span
-                    style={{
-                      backgroundColor: appearance.badgeBackgroundColor,
-                      color: appearance.badgeTextColor,
-                      borderColor: appearance.badgeBorderColor,
-                    }}
-                    className="status-filter-badge px-[4px] sm:px-1.5 py-[1px] sm:py-0.5 rounded-full text-[7.5px] sm:text-[11px] font-bold leading-none border flex-shrink-0 transition-colors duration-150"
+                return (
+                  <button
+                    key={st.name || idx}
+                    type="button"
+                    data-testid="status-filter-grid-btn"
+                    title={`${st.name}: ${st.count}`}
+                    onClick={() => onSelectStatus?.(isActive ? null : st.name)}
+                    aria-pressed={isActive}
+                    style={
+                      {
+                        '--pill-bg': appearance.backgroundColor,
+                        '--pill-text': appearance.textColor,
+                        '--pill-border': appearance.borderColor,
+                        '--pill-hover-bg': appearance.hoverBackgroundColor,
+                        '--pill-hover-border': appearance.hoverBorderColor,
+                      } as React.CSSProperties
+                    }
+                    className="status-filter-pill w-full inline-flex items-center justify-between gap-[3px] sm:gap-1.5 px-[5px] sm:px-2.5 py-[1px] sm:py-1 h-[19px] sm:h-[30px] min-h-[19px] sm:min-h-[30px] min-w-0 rounded-md sm:rounded-lg text-[9px] sm:text-xs leading-none sm:leading-4 font-semibold border cursor-pointer"
                   >
-                    <AnimatedCount value={st.count} />
-                  </span>
-                </button>
-              );
-            })
-          ) : (
-            (() => {
-              const isActive = selectedStatus?.trim().toLowerCase() === 'pending';
-              const appearance = getStatusSummaryButtonAppearance('Pending', pendingCount, isActive);
-              return (
-                <button
-                  type="button"
-                  title={`Pending: ${pendingCount}`}
-                  onClick={() => onSelectStatus?.(isActive ? null : 'Pending')}
-                  aria-pressed={isActive}
-                  style={
-                    {
-                      '--pill-bg': appearance.backgroundColor,
-                      '--pill-text': appearance.textColor,
-                      '--pill-border': appearance.borderColor,
-                      '--pill-hover-bg': appearance.hoverBackgroundColor,
-                      '--pill-hover-border': appearance.hoverBorderColor,
-                    } as React.CSSProperties
-                  }
-                  className="status-filter-pill inline-flex items-center gap-[3px] sm:gap-1.5 px-[5px] sm:px-2.5 py-[1px] sm:py-1 h-[19px] sm:h-auto min-h-[19px] sm:min-h-[30px] max-w-full min-w-0 rounded-full text-[9px] sm:text-xs leading-none sm:leading-4 font-semibold border cursor-pointer"
-                >
-                  <span
-                    className="status-filter-dot w-[4px] h-[4px] sm:w-2 sm:h-2 rounded-full flex-shrink-0 transition-colors duration-150"
-                    style={{ backgroundColor: appearance.dotColor }}
-                    aria-hidden="true"
-                  />
-                  <span className="whitespace-nowrap">Pending:</span>
-                  <span
-                    style={{
-                      backgroundColor: appearance.badgeBackgroundColor,
-                      color: appearance.badgeTextColor,
-                      borderColor: appearance.badgeBorderColor,
-                    }}
-                    className="status-filter-badge px-[4px] sm:px-1.5 py-[1px] sm:py-0.5 rounded-full text-[7.5px] sm:text-[11px] font-bold leading-none border flex-shrink-0 transition-colors duration-150"
+                    <span className="flex items-center gap-[3px] sm:gap-1.5 min-w-0 flex-1">
+                      <span
+                        className="status-filter-dot w-[4px] h-[4px] sm:w-2 sm:h-2 rounded-full flex-shrink-0 transition-colors duration-150"
+                        style={{ backgroundColor: appearance.dotColor }}
+                        aria-hidden="true"
+                      />
+                      <span className="status-filter-label truncate text-left">{st.name}</span>
+                    </span>
+                    <span
+                      style={{
+                        backgroundColor: appearance.badgeBackgroundColor,
+                        color: appearance.badgeTextColor,
+                        borderColor: appearance.badgeBorderColor,
+                      }}
+                      className="status-filter-badge px-[4px] sm:px-1.5 py-[1px] sm:py-0.5 rounded-full text-[7.5px] sm:text-[11px] font-bold leading-none border flex-shrink-0 tabular-nums transition-colors duration-150"
+                    >
+                      <AnimatedCount value={st.count} />
+                    </span>
+                  </button>
+                );
+              })
+            ) : (
+              (() => {
+                const isActive = selectedStatus?.trim().toLowerCase() === 'pending';
+                const appearance = getStatusSummaryButtonAppearance('Pending', pendingCount, isActive);
+                return (
+                  <button
+                    type="button"
+                    data-testid="status-filter-grid-btn"
+                    title={`Pending: ${pendingCount}`}
+                    onClick={() => onSelectStatus?.(isActive ? null : 'Pending')}
+                    aria-pressed={isActive}
+                    style={
+                      {
+                        '--pill-bg': appearance.backgroundColor,
+                        '--pill-text': appearance.textColor,
+                        '--pill-border': appearance.borderColor,
+                        '--pill-hover-bg': appearance.hoverBackgroundColor,
+                        '--pill-hover-border': appearance.hoverBorderColor,
+                      } as React.CSSProperties
+                    }
+                    className="status-filter-pill w-full inline-flex items-center justify-between gap-[3px] sm:gap-1.5 px-[5px] sm:px-2.5 py-[1px] sm:py-1 h-[19px] sm:h-[30px] min-h-[19px] sm:min-h-[30px] min-w-0 rounded-md sm:rounded-lg text-[9px] sm:text-xs leading-none sm:leading-4 font-semibold border cursor-pointer"
                   >
-                    <AnimatedCount value={pendingCount} />
-                  </span>
-                </button>
-              );
-            })()
-          )}
+                    <span className="flex items-center gap-[3px] sm:gap-1.5 min-w-0 flex-1">
+                      <span
+                        className="status-filter-dot w-[4px] h-[4px] sm:w-2 sm:h-2 rounded-full flex-shrink-0 transition-colors duration-150"
+                        style={{ backgroundColor: appearance.dotColor }}
+                        aria-hidden="true"
+                      />
+                      <span className="status-filter-label truncate text-left">Pending</span>
+                    </span>
+                    <span
+                      style={{
+                        backgroundColor: appearance.badgeBackgroundColor,
+                        color: appearance.badgeTextColor,
+                        borderColor: appearance.badgeBorderColor,
+                      }}
+                      className="status-filter-badge px-[4px] sm:px-1.5 py-[1px] sm:py-0.5 rounded-full text-[7.5px] sm:text-[11px] font-bold leading-none border flex-shrink-0 tabular-nums transition-colors duration-150"
+                    >
+                      <AnimatedCount value={pendingCount} />
+                    </span>
+                  </button>
+                );
+              })()
+            )}
+          </div>
         </div>
       </div>
     </header>
