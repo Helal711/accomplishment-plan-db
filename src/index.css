@@ -106,7 +106,8 @@
   width: 100%;
   min-width: 0;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 3px;
+  row-gap: 2px;
+  column-gap: 3px;
 }
 
 @media (max-width: 340px) {
@@ -118,30 +119,33 @@
 @media (min-width: 640px) {
   .status-filter-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 6px;
+    row-gap: 4px;
+    column-gap: 6px;
   }
 }
 
 @media (min-width: 768px) {
   .status-filter-grid {
     grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 6px;
+    row-gap: 4px;
+    column-gap: 6px;
   }
 }
 
 /* Compact Status Filter Bar inside Android WebView across all device widths & orientations */
 [data-testid='status-summary-bar'][data-android-webview='true'] {
-  padding: 3px 6px;
-  gap: 3px;
+  padding: 2px 6px;
+  gap: 2px;
 }
 
 [data-android-webview='true'] .status-filter-grid {
-  gap: 3px;
+  row-gap: 2px;
+  column-gap: 3px;
 }
 
 [data-android-webview='true'] .status-filter-pill {
-  height: 19px;
-  min-height: 19px;
+  height: 18px;
+  min-height: 18px;
   padding: 1px 5px;
   gap: 3px;
   font-size: 9px;
