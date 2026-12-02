@@ -86,15 +86,67 @@
   animation: toastExit 0.22s ease-in forwards;
 }
 
-/* Status filter pills: crisp solid color-only transitions (no GPU blur, scale, or glow) */
+@keyframes statusButtonEnter {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes statusDotPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.65;
+    transform: scale(1.22);
+  }
+}
+
+.status-filter-enter {
+  animation: statusButtonEnter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Status filter pills: crisp solid styling with smooth motion (no blur or layout shift) */
 .status-filter-pill {
   background-color: var(--pill-bg);
   color: var(--pill-text);
   border-color: var(--pill-border);
+  box-shadow: 0 0 0 0 transparent;
   transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    color 160ms ease;
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Selected button state: distinct crisp elevation and gentle dot pulse without shifting layout */
+.status-filter-pill[aria-pressed='true'] {
+  box-shadow:
+    0 2px 6px -1px rgba(15, 23, 42, 0.18),
+    0 0 0 1px var(--pill-border);
+}
+
+.status-filter-pill[aria-pressed='true'] .status-filter-dot {
+  animation: statusDotPulse 2.2s ease-in-out infinite;
+}
+
+/* Subtle press-down feedback on click/tap without bounce */
+.status-filter-pill:active {
+  transform: translateY(0.5px) scale(0.985);
+  transition-duration: 90ms;
+}
+
+.status-filter-pill[data-testid='status-total-items-btn']:active {
+  transform: translateY(0.5px) scale(0.994);
+  transition-duration: 90ms;
 }
 
 /* Responsive CSS Grid for Dashboard Status Filter Buttons:
@@ -180,6 +232,28 @@
   .status-filter-pill:hover {
     background-color: var(--pill-hover-bg, var(--pill-bg));
     border-color: var(--pill-hover-border, var(--pill-border));
+    transform: translateY(-1px) scale(1.015);
+    box-shadow:
+      0 3px 8px -2px rgba(15, 23, 42, 0.12),
+      0 1px 3px -1px rgba(15, 23, 42, 0.06);
+  }
+
+  .status-filter-pill[data-testid='status-total-items-btn']:hover {
+    transform: translateY(-1px) scale(1.004);
+  }
+
+  .status-filter-pill[aria-pressed='true']:hover {
+    box-shadow:
+      0 4px 10px -2px rgba(15, 23, 42, 0.2),
+      0 0 0 1px var(--pill-hover-border, var(--pill-border));
+  }
+
+  .status-filter-pill:active {
+    transform: translateY(0.5px) scale(0.985);
+  }
+
+  .status-filter-pill[data-testid='status-total-items-btn']:active {
+    transform: translateY(0.5px) scale(0.994);
   }
 
   .task-card-interactive:hover {
@@ -278,7 +352,9 @@
   .animate-dashboard-enter,
   .animate-card-enter,
   .animate-toast-enter,
-  .animate-toast-exit {
+  .animate-toast-exit,
+  .status-filter-enter,
+  .status-filter-pill[aria-pressed='true'] .status-filter-dot {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;
@@ -293,6 +369,8 @@
     transition: none !important;
   }
 
+  .status-filter-pill:hover,
+  .status-filter-pill:active,
   .task-card-interactive:hover {
     transform: none !important;
   }

@@ -149,8 +149,17 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   const { currentUser, logout } = useAuth();
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [playStatusEntrance, setPlayStatusEntrance] = useState(true);
   const settingsMenuRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Clear one-shot initial entrance class after stagger finishes so hover/active transforms remain unhindered
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setPlayStatusEntrance(false);
+    }, 640);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -447,9 +456,12 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                   '--pill-border': selectedStatus === null ? '#1976D2' : '#93C5FD',
                   '--pill-hover-bg': selectedStatus === null ? '#115293' : '#DBEAFE',
                   '--pill-hover-border': selectedStatus === null ? '#115293' : '#1976D2',
+                  ...(playStatusEntrance ? { animationDelay: '0ms' } : {}),
                 } as React.CSSProperties
               }
-              className="status-filter-pill w-full inline-flex items-center justify-center gap-1 sm:gap-1.5 px-[6px] sm:px-3 py-[1px] sm:py-[2px] h-[18px] sm:h-[28px] min-h-[18px] sm:min-h-[28px] min-w-0 rounded-md sm:rounded-lg text-[8px] sm:text-[11px] leading-none sm:leading-tight font-semibold border cursor-pointer"
+              className={`status-filter-pill w-full inline-flex items-center justify-center gap-1 sm:gap-1.5 px-[6px] sm:px-3 py-[1px] sm:py-[2px] h-[18px] sm:h-[28px] min-h-[18px] sm:min-h-[28px] min-w-0 rounded-md sm:rounded-lg text-[8px] sm:text-[11px] leading-none sm:leading-tight font-semibold border cursor-pointer ${
+                playStatusEntrance ? 'status-filter-enter' : ''
+              }`}
             >
               <span className="whitespace-nowrap">Total Items:</span>
               <span
@@ -476,6 +488,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                   !!selectedStatus &&
                   selectedStatus.trim().toLowerCase() === st.name.trim().toLowerCase();
                 const appearance = getStatusSummaryButtonAppearance(st.name, st.count, isActive);
+                const staggerDelayMs = Math.min((idx + 1) * 14, 320);
 
                 return (
                   <button
@@ -492,9 +505,12 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                         '--pill-border': appearance.borderColor,
                         '--pill-hover-bg': appearance.hoverBackgroundColor,
                         '--pill-hover-border': appearance.hoverBorderColor,
+                        ...(playStatusEntrance ? { animationDelay: `${staggerDelayMs}ms` } : {}),
                       } as React.CSSProperties
                     }
-                    className="status-filter-pill w-full inline-flex items-center justify-between gap-[3px] sm:gap-1.5 px-[5px] sm:px-2 py-[1px] sm:py-[2px] h-[18px] sm:h-[28px] min-h-[18px] sm:min-h-[28px] min-w-0 rounded-md sm:rounded-lg text-[8px] sm:text-[11px] leading-none sm:leading-tight font-semibold border cursor-pointer"
+                    className={`status-filter-pill w-full inline-flex items-center justify-between gap-[3px] sm:gap-1.5 px-[5px] sm:px-2 py-[1px] sm:py-[2px] h-[18px] sm:h-[28px] min-h-[18px] sm:min-h-[28px] min-w-0 rounded-md sm:rounded-lg text-[8px] sm:text-[11px] leading-none sm:leading-tight font-semibold border cursor-pointer ${
+                      playStatusEntrance ? 'status-filter-enter' : ''
+                    }`}
                   >
                     <span className="flex items-center gap-[3px] sm:gap-1.5 min-w-0 flex-1">
                       <span
@@ -535,9 +551,12 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                         '--pill-border': appearance.borderColor,
                         '--pill-hover-bg': appearance.hoverBackgroundColor,
                         '--pill-hover-border': appearance.hoverBorderColor,
+                        ...(playStatusEntrance ? { animationDelay: '14ms' } : {}),
                       } as React.CSSProperties
                     }
-                    className="status-filter-pill w-full inline-flex items-center justify-between gap-[3px] sm:gap-1.5 px-[5px] sm:px-2 py-[1px] sm:py-[2px] h-[18px] sm:h-[28px] min-h-[18px] sm:min-h-[28px] min-w-0 rounded-md sm:rounded-lg text-[8px] sm:text-[11px] leading-none sm:leading-tight font-semibold border cursor-pointer"
+                    className={`status-filter-pill w-full inline-flex items-center justify-between gap-[3px] sm:gap-1.5 px-[5px] sm:px-2 py-[1px] sm:py-[2px] h-[18px] sm:h-[28px] min-h-[18px] sm:min-h-[28px] min-w-0 rounded-md sm:rounded-lg text-[8px] sm:text-[11px] leading-none sm:leading-tight font-semibold border cursor-pointer ${
+                      playStatusEntrance ? 'status-filter-enter' : ''
+                    }`}
                   >
                     <span className="flex items-center gap-[3px] sm:gap-1.5 min-w-0 flex-1">
                       <span
