@@ -449,7 +449,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                   '--pill-hover-border': selectedStatus === null ? '#115293' : '#1976D2',
                 } as React.CSSProperties
               }
-              className="status-filter-pill w-full inline-flex items-center justify-center gap-1 sm:gap-1.5 px-[6px] sm:px-3 py-[1px] sm:py-[2px] h-[18px] sm:h-[25px] min-h-[18px] sm:min-h-[25px] min-w-0 rounded-md sm:rounded-lg text-[9px] sm:text-[11px] leading-none sm:leading-tight font-semibold border cursor-pointer"
+              className="status-filter-pill w-full inline-flex items-center justify-center gap-1 sm:gap-1.5 px-[6px] sm:px-3 py-[1px] sm:py-[2px] h-[18px] sm:h-[28px] min-h-[18px] sm:min-h-[28px] min-w-0 rounded-md sm:rounded-lg text-[8px] sm:text-[11px] leading-none sm:leading-tight font-semibold border cursor-pointer"
             >
               <span className="whitespace-nowrap">Total Items:</span>
               <span
@@ -494,7 +494,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                         '--pill-hover-border': appearance.hoverBorderColor,
                       } as React.CSSProperties
                     }
-                    className="status-filter-pill w-full inline-flex items-center justify-between gap-[3px] sm:gap-1.5 px-[5px] sm:px-2 py-[1px] sm:py-[2px] h-[18px] sm:h-[25px] min-h-[18px] sm:min-h-[25px] min-w-0 rounded-md sm:rounded-lg text-[9px] sm:text-[11px] leading-none sm:leading-tight font-semibold border cursor-pointer"
+                    className="status-filter-pill w-full inline-flex items-center justify-between gap-[3px] sm:gap-1.5 px-[5px] sm:px-2 py-[1px] sm:py-[2px] h-[18px] sm:h-[28px] min-h-[18px] sm:min-h-[28px] min-w-0 rounded-md sm:rounded-lg text-[8px] sm:text-[11px] leading-none sm:leading-tight font-semibold border cursor-pointer"
                   >
                     <span className="flex items-center gap-[3px] sm:gap-1.5 min-w-0 flex-1">
                       <span
@@ -537,7 +537,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                         '--pill-hover-border': appearance.hoverBorderColor,
                       } as React.CSSProperties
                     }
-                    className="status-filter-pill w-full inline-flex items-center justify-between gap-[3px] sm:gap-1.5 px-[5px] sm:px-2 py-[1px] sm:py-[2px] h-[18px] sm:h-[25px] min-h-[18px] sm:min-h-[25px] min-w-0 rounded-md sm:rounded-lg text-[9px] sm:text-[11px] leading-none sm:leading-tight font-semibold border cursor-pointer"
+                    className="status-filter-pill w-full inline-flex items-center justify-between gap-[3px] sm:gap-1.5 px-[5px] sm:px-2 py-[1px] sm:py-[2px] h-[18px] sm:h-[28px] min-h-[18px] sm:min-h-[28px] min-w-0 rounded-md sm:rounded-lg text-[8px] sm:text-[11px] leading-none sm:leading-tight font-semibold border cursor-pointer"
                   >
                     <span className="flex items-center gap-[3px] sm:gap-1.5 min-w-0 flex-1">
                       <span
