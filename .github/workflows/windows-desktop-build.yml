@@ -67,6 +67,17 @@ jobs:
           if (-not (Test-Path "desktop/assets/icon.ico")) { throw "Missing desktop/assets/icon.ico." }
           if (-not (Test-Path "desktop/assets/icon.png")) { throw "Missing desktop/assets/icon.png." }
 
+      - name: Copy Web Build Output to desktop/renderer-build
+        shell: pwsh
+        run: |
+          if (Test-Path "desktop/renderer-build") {
+            Remove-Item -Path "desktop/renderer-build" -Recurse -Force
+          }
+          Copy-Item -Path "dist" -Destination "desktop/renderer-build" -Recurse -Force
+          if (-not (Test-Path "desktop/renderer-build/index.html")) {
+            throw "Missing desktop/renderer-build/index.html after copying dist."
+          }
+
       - name: Install Desktop Dependencies
         working-directory: desktop
         shell: pwsh

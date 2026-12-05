@@ -33,7 +33,7 @@
       "assets/**/*",
       "package.json",
       {
-        "from": "../dist",
+        "from": "renderer-build",
         "to": "renderer",
         "filter": ["**/*"]
       }
