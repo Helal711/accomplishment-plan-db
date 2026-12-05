@@ -1,0 +1,100 @@
+name: Build Windows Desktop Installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths:
+      - "desktop/**"
+      - "src/**"
+      - "public/**"
+      - "index.html"
+      - "package.json"
+      - "package-lock.json"
+      - "vite.config.ts"
+      - "tailwind.config.js"
+      - "postcss.config.js"
+      - "tsconfig.json"
+      - ".github/workflows/windows-desktop-build.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "windows-desktop-build-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  build-windows-installer:
+    name: Build Windows NSIS Installer (x64)
+    runs-on: windows-latest
+
+    env:
+      # Disable automatic code-signing discovery for unsigned CI artifact builds
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "package-lock.json"
+
+      - name: Install Root Dependencies
+        shell: pwsh
+        run: npm ci
+
+      - name: Type-Check React/Vite Web App
+        shell: pwsh
+        run: npx tsc
+
+      - name: Build React/Vite Web App
+        shell: pwsh
+        run: npx vite build
+
+      - name: Copy SPA Fallback (404.html)
+        shell: pwsh
+        run: Copy-Item -Path dist/index.html -Destination dist/404.html -Force
+
+      - name: Verify Web Build Output and APDB Icon Assets
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "dist/index.html")) { throw "Missing dist/index.html after Web build." }
+          if (-not (Test-Path "desktop/assets/icon.ico")) { throw "Missing desktop/assets/icon.ico." }
+          if (-not (Test-Path "desktop/assets/icon.png")) { throw "Missing desktop/assets/icon.png." }
+
+      - name: Install Desktop Dependencies
+        working-directory: desktop
+        shell: pwsh
+        run: npm install --no-audit --no-fund
+
+      - name: Rebuild Native Dependencies (better-sqlite3) for Electron
+        working-directory: desktop
+        shell: pwsh
+        run: npx electron-builder install-app-deps --arch=x64 --platform=win32
+
+      - name: Build Windows NSIS Installer
+        working-directory: desktop
+        shell: cmd
+        run: npm run dist:win -- --publish never
+
+      - name: Verify Generated Windows Installer Artifact
+        shell: pwsh
+        run: |
+          $installers = Get-ChildItem -Path "desktop/release" -Filter "AccomplishmentPlanDB-Setup-*.exe" -File
+          if (-not $installers -or $installers.Count -eq 0) {
+            throw "No NSIS installer (AccomplishmentPlanDB-Setup-*.exe) was found in desktop/release."
+          }
+          $installers | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AccomplishmentPlanDB-Windows-Installer-x64
+          path: desktop/release/AccomplishmentPlanDB-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 30
