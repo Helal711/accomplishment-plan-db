@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import React, { createContext, useContext, useEffect, useState, ReactNode, useCallback } from 'react';
 import {
   User,
   signInWithEmailAndPassword,
@@ -9,41 +9,105 @@ import {
 } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase/config';
 import { initializeUserWorkspace } from '../firebase/db';
+import {
+  DesktopLogoutCheckResult,
+  DesktopSessionUnlockResult,
+  getElectronDesktopAPI,
+} from '../data/electronBridge';
+
+export interface AppUser {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+}
 
 interface AuthContextType {
-  currentUser: User | null;
+  currentUser: AppUser | null;
   loading: boolean;
   error: string | null;
+  isOfflineSession: boolean;
+  offlineEligibility: DesktopSessionUnlockResult | null;
   loginWithEmail: (email: string, pass: string) => Promise<void>;
   registerWithEmail: (email: string, pass: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
-  logout: () => Promise<void>;
+  unlockOfflineSession: () => Promise<boolean>;
+  checkLogoutStatus: () => Promise<DesktopLogoutCheckResult>;
+  logout: (options?: { purgeLocalCache?: boolean }) => Promise<void>;
   clearError: () => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+function mapFirebaseUser(user: User): AppUser {
+  return {
+    uid: user.uid,
+    email: user.email,
+    displayName: user.displayName,
+    photoURL: user.photoURL,
+  };
+}
+
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [isOfflineSession, setIsOfflineSession] = useState<boolean>(false);
+  const [offlineEligibility, setOfflineEligibility] =
+    useState<DesktopSessionUnlockResult | null>(null);
+
+  const refreshOfflineEligibility = useCallback(async () => {
+    const api = getElectronDesktopAPI();
+    if (!api) return;
+    try {
+      const eligibility = await api.auth.getOfflineEligibility();
+      setOfflineEligibility(eligibility);
+    } catch (err) {
+      console.warn('[AuthContext] Failed to check offline eligibility:', err);
+      setOfflineEligibility({
+        allowed: false,
+        reason: 'Unable to verify offline session eligibility. Please sign in online.',
+      });
+    }
+  }, []);
 
   useEffect(() => {
+    const api = getElectronDesktopAPI();
+
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      setCurrentUser(user);
-      setLoading(false);
       if (user) {
-        // Initialize user master tables (accounts, statuses, sample tasks) if not already done
-        try {
-          await initializeUserWorkspace(user.uid);
-        } catch (err) {
-          console.error('Workspace init error:', err);
+        const mapped = mapFirebaseUser(user);
+        if (api) {
+          try {
+            // Register active desktop session in Electron Main Process BEFORE rendering Dashboard
+            await api.auth.recordOnlineLogin(mapped);
+          } catch (err) {
+            console.error('[AuthContext] Failed to record desktop online login:', err);
+          }
         }
+        setCurrentUser(mapped);
+        setIsOfflineSession(false);
+        setLoading(false);
+
+        // Initialize user master tables (accounts, statuses, sample tasks) if online
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          try {
+            await initializeUserWorkspace(user.uid);
+          } catch (err) {
+            console.error('Workspace init error:', err);
+          }
+        }
+      } else {
+        setCurrentUser((prev) => (isOfflineSession ? prev : null));
+        if (api) {
+          await refreshOfflineEligibility();
+        }
+        setLoading(false);
       }
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [isOfflineSession, refreshOfflineEligibility]);
 
   const loginWithEmail = async (email: string, pass: string) => {
     try {
@@ -80,10 +144,69 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   };
 
-  const logout = async () => {
+  const unlockOfflineSession = async (): Promise<boolean> => {
+    const api = getElectronDesktopAPI();
+    if (!api) return false;
     try {
       setError(null);
-      await signOut(auth);
+      const result = await api.auth.unlockOfflineSession();
+      setOfflineEligibility(result);
+      if (result.allowed && result.profile) {
+        setCurrentUser({
+          uid: result.profile.uid,
+          email: result.profile.email,
+          displayName: result.profile.displayName,
+          photoURL: result.profile.photoURL,
+        });
+        setIsOfflineSession(true);
+        return true;
+      }
+      if (result.reason) {
+        setError(result.reason);
+      }
+      return false;
+    } catch (err: any) {
+      setError(err?.message || 'Unable to unlock offline desktop session.');
+      return false;
+    }
+  };
+
+  const checkLogoutStatus = async (): Promise<DesktopLogoutCheckResult> => {
+    const api = getElectronDesktopAPI();
+    if (!api || !currentUser) {
+      return { pendingCount: 0, failedCount: 0, conflictCount: 0 };
+    }
+    try {
+      return await api.auth.checkLogoutStatus(currentUser.uid);
+    } catch {
+      return { pendingCount: 0, failedCount: 0, conflictCount: 0 };
+    }
+  };
+
+  const logout = async (options?: { purgeLocalCache?: boolean }) => {
+    try {
+      setError(null);
+      const api = getElectronDesktopAPI();
+      const activeUid = currentUser?.uid;
+
+      if (api && activeUid) {
+        // Always disable offline auto-unlock and enforce local data policy on sign-out
+        await api.auth.logout(activeUid, Boolean(options?.purgeLocalCache));
+      }
+
+      setIsOfflineSession(false);
+      setCurrentUser(null);
+
+      try {
+        await signOut(auth);
+      } catch (signOutErr) {
+        // Allow local desktop sign-out to complete even while offline
+        console.warn('[AuthContext] Remote Firebase signOut warning (may be offline):', signOutErr);
+      }
+
+      if (api) {
+        await refreshOfflineEligibility();
+      }
     } catch (err: any) {
       console.error('Sign-out error:', err);
       setError(err.message);
@@ -98,9 +221,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         currentUser,
         loading,
         error,
+        isOfflineSession,
+        offlineEligibility,
         loginWithEmail,
         registerWithEmail,
         loginWithGoogle,
+        unlockOfflineSession,
+        checkLogoutStatus,
         logout,
         clearError,
       }}

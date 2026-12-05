@@ -29,6 +29,9 @@ export interface TaskItem {
   purchasedAmount?: string;
   supplierName?: string;
   itemsDetails?: TaskItemDetailRow[];
+  syncRevision?: number;
+  lastClientOpId?: string;
+  syncStatus?: 'synced' | 'pending' | 'syncing' | 'failed' | 'conflict';
   createdAt?: any;
   updatedAt?: any;
 }

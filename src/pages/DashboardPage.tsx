@@ -2,22 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Inbox } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import {
-  subscribeToTasks,
-  subscribeToAccounts,
-  subscribeToStatuses,
-  subscribeToCategories,
-  quickUpdateTaskStatus,
-  deleteTask,
-  addAccount,
-  updateAccount,
-  deleteAccount,
-  addStatus,
-  deleteStatus,
-  addCategory,
-  updateCategory,
-  deleteCategory,
-} from '../firebase/db';
+import { getDataRepository } from '../data/repository';
 import { TaskItem, AccountItem, StatusItem, CategoryItem, DEFAULT_STATUSES, DEFAULT_MONTHS } from '../types';
 import { AppHeader, filterVisibleDashboardStatusCounts } from '../components/AppHeader';
 import { TaskCard } from '../components/TaskCard';
@@ -28,7 +13,9 @@ import { CategoryManagerModal } from '../components/CategoryManagerModal';
 import { ExportModal } from '../components/ExportModal';
 import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
 import { DoneStatusConfirmDialog } from '../components/DoneStatusConfirmDialog';
+import { ConflictResolutionModal } from '../components/ConflictResolutionModal';
 import { DeveloperFooter } from '../components/DeveloperFooter';
+import { useSync } from '../context/SyncContext';
 import {
   DEFAULT_DASHBOARD_MONTH,
   getCurrentMonthYear,
@@ -70,7 +57,15 @@ function buildAvailableMonths(uid: string | undefined | null, activeMonth: strin
 
 export const DashboardPage: React.FC = () => {
   const { currentUser } = useAuth();
+  const {
+    isDesktop,
+    snapshot: syncSnapshot,
+    resolveConflict,
+    isConflictModalOpen,
+    closeConflictModal,
+  } = useSync();
   const navigate = useNavigate();
+  const repo = useMemo(() => getDataRepository(), []);
 
   const [selectedMonth, setSelectedMonth] = useState<string>(() =>
     getSavedMonthForUser(currentUser?.uid)
@@ -140,7 +135,7 @@ export const DashboardPage: React.FC = () => {
   useEffect(() => {
     if (!currentUser) return;
     setLoadingTasks(true);
-    const unsubscribe = subscribeToTasks(
+    const unsubscribe = repo.subscribeTasks(
       currentUser.uid,
       selectedMonth,
       (fetchedTasks) => {
@@ -153,34 +148,34 @@ export const DashboardPage: React.FC = () => {
       }
     );
     return () => unsubscribe();
-  }, [currentUser, selectedMonth]);
+  }, [currentUser, selectedMonth, repo]);
 
   // Subscribe to accounts
   useEffect(() => {
     if (!currentUser) return;
-    const unsubscribe = subscribeToAccounts(currentUser.uid, (items) => {
+    const unsubscribe = repo.subscribeAccounts(currentUser.uid, (items) => {
       setAccounts(items);
     });
     return () => unsubscribe();
-  }, [currentUser]);
+  }, [currentUser, repo]);
 
   // Subscribe to custom statuses
   useEffect(() => {
     if (!currentUser) return;
-    const unsubscribe = subscribeToStatuses(currentUser.uid, (items) => {
+    const unsubscribe = repo.subscribeStatuses(currentUser.uid, (items) => {
       setStatuses(items);
     });
     return () => unsubscribe();
-  }, [currentUser]);
+  }, [currentUser, repo]);
 
   // Subscribe to categories
   useEffect(() => {
     if (!currentUser) return;
-    const unsubscribe = subscribeToCategories(currentUser.uid, (items) => {
+    const unsubscribe = repo.subscribeCategories(currentUser.uid, (items) => {
       setCategories(items);
     });
     return () => unsubscribe();
-  }, [currentUser]);
+  }, [currentUser, repo]);
 
   // Combined selectable status names (preserving order, case-insensitive deduplication, excluding removed options)
   const availableStatusNames = useMemo(() => {
@@ -256,7 +251,8 @@ export const DashboardPage: React.FC = () => {
     }
 
     try {
-      await quickUpdateTaskStatus(taskId, newStatus);
+      if (!currentUser) return;
+      await repo.quickUpdateTaskStatus(currentUser.uid, taskId, newStatus);
     } catch (err) {
       console.error('Failed to change status:', err);
     }
@@ -269,11 +265,12 @@ export const DashboardPage: React.FC = () => {
   };
 
   const handleConfirmDoneStatusChange = async () => {
-    if (!pendingDoneStatusChange || confirmingDoneStatus) return;
+    if (!pendingDoneStatusChange || confirmingDoneStatus || !currentUser) return;
     setConfirmingDoneStatus(true);
     setDoneStatusError(null);
     try {
-      await quickUpdateTaskStatus(
+      await repo.quickUpdateTaskStatus(
+        currentUser.uid,
         pendingDoneStatusChange.taskId,
         pendingDoneStatusChange.newStatus
       );
@@ -289,7 +286,7 @@ export const DashboardPage: React.FC = () => {
   const handleConfirmDelete = async () => {
     if (!taskToDelete) return;
     try {
-      await deleteTask(taskToDelete.id, selectedMonth, currentUser?.uid);
+      await repo.deleteTask(taskToDelete.id, selectedMonth, currentUser?.uid);
       setTaskToDelete(null);
     } catch (err) {
       console.error('Failed to delete task:', err);
@@ -435,10 +432,10 @@ export const DashboardPage: React.FC = () => {
         isOpen={showStatusModal}
         statuses={statuses}
         onAddStatus={async (name) => {
-          if (currentUser) await addStatus(currentUser.uid, name, false);
+          if (currentUser) await repo.addStatus(currentUser.uid, name, false);
         }}
         onRemoveStatus={async (id) => {
-          await deleteStatus(id);
+          if (currentUser) await repo.deleteStatus(currentUser.uid, id);
         }}
         onClose={() => setShowStatusModal(false)}
       />
@@ -447,13 +444,13 @@ export const DashboardPage: React.FC = () => {
         isOpen={showAccountModal}
         accounts={accounts}
         onAddAccount={async (name, code) => {
-          if (currentUser) await addAccount(currentUser.uid, name, code);
+          if (currentUser) await repo.addAccount(currentUser.uid, name, code);
         }}
         onUpdateAccount={async (id, name, code) => {
-          await updateAccount(id, { accountName: name, accountCode: code });
+          if (currentUser) await repo.updateAccount(currentUser.uid, id, { accountName: name, accountCode: code });
         }}
         onDeleteAccount={async (id) => {
-          await deleteAccount(id);
+          if (currentUser) await repo.deleteAccount(currentUser.uid, id);
         }}
         onClose={() => setShowAccountModal(false)}
       />
@@ -462,13 +459,13 @@ export const DashboardPage: React.FC = () => {
         isOpen={showCategoryModal}
         categories={categories}
         onAddCategory={async (name) => {
-          if (currentUser) await addCategory(currentUser.uid, name);
+          if (currentUser) await repo.addCategory(currentUser.uid, name);
         }}
         onEditCategory={async (id, name) => {
-          await updateCategory(id, name);
+          if (currentUser) await repo.updateCategory(currentUser.uid, id, name);
         }}
         onDeleteCategory={async (id) => {
-          await deleteCategory(id);
+          if (currentUser) await repo.deleteCategory(currentUser.uid, id);
         }}
         onClose={() => setShowCategoryModal(false)}
       />
@@ -496,6 +493,15 @@ export const DashboardPage: React.FC = () => {
         onCancel={handleCancelDoneStatusChange}
         onConfirm={handleConfirmDoneStatusChange}
       />
+
+      {isDesktop && (
+        <ConflictResolutionModal
+          isOpen={isConflictModalOpen}
+          conflicts={syncSnapshot.openConflicts}
+          onResolve={resolveConflict}
+          onClose={closeConflictModal}
+        />
+      )}
     </div>
   );
 };

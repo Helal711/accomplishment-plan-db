@@ -1,0 +1,68 @@
+{
+  "name": "accomplishment-plan-db-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Windows Desktop Electron Runtime with SQLite Local-First Storage & Cloud Firestore Sync for Accomplishment Plan DB",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "build:electron": "tsc -p tsconfig.json",
+    "start": "npm run build:electron && electron .",
+    "dev": "ELECTRON_DEV_URL=http://localhost:5173/accomplishment-plan-db/ npm start",
+    "pack:win": "npm run build:electron && electron-builder --win --x64 --dir",
+    "dist:win": "npm run build:electron && electron-builder --win --x64",
+    "test": "tsc --module CommonJS --moduleResolution Node --target ES2022 --esModuleInterop --skipLibCheck --outDir dist-test src/types.ts src/security/localCrypto.ts src/db/sqliteDriver.ts src/db/migrations.ts src/db/localStore.ts ../src/data/electronBridge.ts ../src/sync/conflictDetector.ts ../src/sync/syncEngine.ts && node --test tests/offline-sync.test.mjs"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.7.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.10.0",
+    "electron": "^34.2.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.6.3"
+  },
+  "build": {
+    "appId": "com.helal.accomplishmentplandb.desktop",
+    "productName": "Accomplishment Plan DB",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist-electron/**/*",
+      "assets/**/*",
+      "package.json",
+      {
+        "from": "../dist",
+        "to": "renderer",
+        "filter": ["**/*"]
+      }
+    ],
+    "asarUnpack": [
+      "node_modules/better-sqlite3/**/*",
+      "assets/**/*"
+    ],
+    "npmRebuild": true,
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "AccomplishmentPlanDB-Setup-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Accomplishment Plan DB",
+      "uninstallDisplayName": "Accomplishment Plan DB"
+    }
+  }
+}

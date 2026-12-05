@@ -21,6 +21,10 @@ import {
 } from '../utils/statusOptions';
 import { isQuickSearchShortcut } from '../utils/keyboardShortcuts';
 import { AnimatedCount } from './AnimatedCount';
+import { SyncStatusIndicator } from './SyncStatusIndicator';
+import { DesktopLogoutModal } from './DesktopLogoutModal';
+import { DesktopLogoutCheckResult, isDesktopApp } from '../data/electronBridge';
+import { useSync } from '../context/SyncContext';
 
 export {
   DASHBOARD_STATUS_FILTER_ORDER,
@@ -146,12 +150,31 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   onOpenAccountManager,
   onOpenCategoryManager,
 }) => {
-  const { currentUser, logout } = useAuth();
+  const { currentUser, logout, checkLogoutStatus } = useAuth();
+  const { syncNow } = useSync();
+  const desktopMode = isDesktopApp();
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
+  const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const [logoutCheckStatus, setLogoutCheckStatus] = useState<DesktopLogoutCheckResult>({
+    pendingCount: 0,
+    failedCount: 0,
+    conflictCount: 0,
+  });
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [playStatusEntrance, setPlayStatusEntrance] = useState(true);
   const settingsMenuRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const handleSignOutClick = async () => {
+    setShowSettingsMenu(false);
+    if (!desktopMode) {
+      await logout();
+      return;
+    }
+    const status = await checkLogoutStatus();
+    setLogoutCheckStatus(status);
+    setShowLogoutModal(true);
+  };
 
   // Clear one-shot initial entrance class after stagger finishes so hover/active transforms remain unhindered
   useEffect(() => {
@@ -262,10 +285,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 <div className="border-t border-gray-100 pt-1">
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowSettingsMenu(false);
-                      logout();
-                    }}
+                    onClick={() => void handleSignOutClick()}
                     className="w-full flex items-center space-x-2.5 px-4 py-2 text-xs font-medium text-red-600 hover:bg-red-50 transition-colors text-left"
                   >
                     <LogOut className="w-4 h-4" />
@@ -376,6 +396,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 Clear Filter
               </button>
             )}
+            <SyncStatusIndicator />
           </div>
 
           {/* Right (Desktop) / Second Compact Row (Mobile): Expandable Compact Search Box */}
@@ -583,6 +604,26 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
           </div>
         </div>
       </div>
+
+      {desktopMode && (
+        <DesktopLogoutModal
+          isOpen={showLogoutModal}
+          logoutStatus={logoutCheckStatus}
+          onCancel={() => setShowLogoutModal(false)}
+          onSyncFirst={async () => {
+            setShowLogoutModal(false);
+            await syncNow();
+          }}
+          onSignOutLock={async () => {
+            setShowLogoutModal(false);
+            await logout({ purgeLocalCache: false });
+          }}
+          onSignOutPurge={async () => {
+            setShowLogoutModal(false);
+            await logout({ purgeLocalCache: true });
+          }}
+        />
+      )}
     </header>
   );
 };

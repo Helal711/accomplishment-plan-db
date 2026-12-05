@@ -16,15 +16,7 @@ import {
   Check,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import {
-  addTask,
-  updateTask,
-  deleteTask,
-  getTaskById,
-  subscribeToAccounts,
-  subscribeToStatuses,
-  subscribeToCategories,
-} from '../firebase/db';
+import { getDataRepository } from '../data/repository';
 import {
   TaskItem,
   AccountItem,
@@ -85,6 +77,7 @@ export const TaskFormPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { currentUser } = useAuth();
+  const repo = useMemo(() => getDataRepository(), []);
 
   const isNew = !taskId || taskId === 'new';
   const initialTask: TaskItem | undefined = location.state?.task;
@@ -186,19 +179,17 @@ export const TaskFormPage: React.FC = () => {
   // Auto-calculate next serial number for new task if not passed
   useEffect(() => {
     if (isNew && currentUser) {
-      import('../firebase/db').then(({ getNextTaskNumber }) => {
-        getNextTaskNumber(currentUser.uid, monthYear).then((nextNum) => {
-          setTaskNumber(nextNum);
-        });
+      repo.getNextTaskNumber(currentUser.uid, monthYear).then((nextNum) => {
+        setTaskNumber(nextNum);
       });
     }
-  }, [isNew, currentUser, monthYear]);
+  }, [isNew, currentUser, monthYear, repo]);
 
-  // Fallback load from Firestore when opening an existing task URL directly (without router state)
+  // Fallback load from repository when opening an existing task URL directly (without router state)
   useEffect(() => {
     if (isNew || initialTask || !taskId || !currentUser) return;
     let active = true;
-    getTaskById(taskId)
+    repo.getTaskById(currentUser.uid, taskId)
       .then((fetched) => {
         if (!active || !fetched) return;
         const initPurchase = initPurchaseAmountState(fetched);
@@ -251,15 +242,15 @@ export const TaskFormPage: React.FC = () => {
 
   useEffect(() => {
     if (!currentUser) return;
-    const unsubAccounts = subscribeToAccounts(currentUser.uid, setAccounts);
-    const unsubStatuses = subscribeToStatuses(currentUser.uid, setStatuses);
-    const unsubCategories = subscribeToCategories(currentUser.uid, setCategories);
+    const unsubAccounts = repo.subscribeAccounts(currentUser.uid, setAccounts);
+    const unsubStatuses = repo.subscribeStatuses(currentUser.uid, setStatuses);
+    const unsubCategories = repo.subscribeCategories(currentUser.uid, setCategories);
     return () => {
       unsubAccounts();
       unsubStatuses();
       unsubCategories();
     };
-  }, [currentUser]);
+  }, [currentUser, repo]);
 
   // Combine accounts
   const combinedAccounts = useMemo(() => {
@@ -360,7 +351,8 @@ export const TaskFormPage: React.FC = () => {
       setConfirmingDoneUpdate(true);
       setDoneUpdateError(null);
       setError(null);
-      await updateTask(taskId, pendingDoneUpdate.payload);
+      if (!currentUser) throw new Error('You must be signed in to save tasks.');
+      await repo.updateTask(currentUser.uid, taskId, pendingDoneUpdate.payload);
       setOriginalSnapshot(pendingDoneUpdate.snapshot);
       setPendingDoneUpdate(null);
       showSuccessAndNavigate('Task Updated Successfully!');
@@ -506,7 +498,7 @@ export const TaskFormPage: React.FC = () => {
       submitLockRef.current = true;
       try {
         setSaving(true);
-        await updateTask(taskId, updatePayload);
+        await repo.updateTask(currentUser.uid, taskId, updatePayload);
         setOriginalSnapshot(editedSnapshot);
         showSuccessAndNavigate('Task Updated Successfully!');
       } catch (err: any) {
@@ -521,7 +513,7 @@ export const TaskFormPage: React.FC = () => {
     submitLockRef.current = true;
     try {
       setSaving(true);
-      await addTask({
+      await repo.addTask({
         ownerUid: currentUser.uid,
         taskNumber,
         description: description.trim(),
@@ -640,7 +632,7 @@ export const TaskFormPage: React.FC = () => {
     if (!taskId || isNew) return;
     try {
       setSaving(true);
-      await deleteTask(taskId, monthYear, currentUser?.uid);
+      await repo.deleteTask(taskId, monthYear, currentUser?.uid);
       setShowDeleteModal(false);
       navigate('/');
     } catch (err: any) {

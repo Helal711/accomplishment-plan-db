@@ -1,10 +1,20 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { Lock, Mail, CheckCircle2, AlertCircle, Eye, EyeOff } from 'lucide-react';
+import { Lock, Mail, CheckCircle2, AlertCircle, Eye, EyeOff, WifiOff } from 'lucide-react';
 import { DeveloperFooter } from '../components/DeveloperFooter';
+import { isDesktopApp } from '../data/electronBridge';
 
 export const AuthPage: React.FC = () => {
-  const { loginWithEmail, registerWithEmail, loginWithGoogle, error, clearError } = useAuth();
+  const {
+    loginWithEmail,
+    registerWithEmail,
+    loginWithGoogle,
+    offlineEligibility,
+    unlockOfflineSession,
+    error,
+    clearError,
+  } = useAuth();
+  const desktopMode = isDesktopApp();
   const [isRegister, setIsRegister] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -236,6 +246,63 @@ export const AuthPage: React.FC = () => {
             </svg>
             <span>Sign in with Google</span>
           </button>
+
+          {/* Desktop-only Offline Session Access (never shown on Web App) */}
+          {desktopMode && offlineEligibility && (
+            <div className="mt-5 pt-4 border-t border-gray-200">
+              {offlineEligibility.allowed && offlineEligibility.profile ? (
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5">
+                  <div className="flex items-start gap-2">
+                    <WifiOff className="w-4 h-4 text-slate-600 mt-0.5 flex-shrink-0" />
+                    <div className="text-xs text-slate-700 min-w-0">
+                      <p className="font-semibold text-slate-900">
+                        Work Offline as{' '}
+                        <span className="truncate">
+                          {offlineEligibility.profile.email ||
+                            offlineEligibility.profile.displayName ||
+                            offlineEligibility.profile.uid}
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Offline window valid until{' '}
+                        {new Date(offlineEligibility.profile.offlineExpiresAtMs).toLocaleDateString()}.
+                        Account status or permission revocations cannot be verified until you
+                        reconnect online.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={async () => {
+                      setLocalError(null);
+                      clearError();
+                      setLoading(true);
+                      try {
+                        await unlockOfflineSession();
+                      } finally {
+                        setLoading(false);
+                      }
+                    }}
+                    className="w-full py-2 px-3 bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold rounded-lg transition-colors disabled:opacity-50"
+                  >
+                    Continue Offline with Synced Local Data
+                  </button>
+                </div>
+              ) : (
+                typeof navigator !== 'undefined' &&
+                !navigator.onLine && (
+                  <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-[11px] text-amber-800 flex items-start gap-2">
+                    <WifiOff className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+                    <span>
+                      {offlineEligibility.reason ||
+                        'Online authentication is required before offline desktop access can be used.'}
+                    </span>
+                  </div>
+                )
+              )}
+            </div>
+          )}
         </div>
       </div>
 

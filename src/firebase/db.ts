@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   setDoc,
   addDoc,
   updateDoc,
@@ -879,3 +880,421 @@ export async function initializeUserWorkspace(uid: string): Promise<void> {
     console.error('[Firestore Diagnostics] Error initializing user workspace:', err);
   }
 }
+
+// ============================================================================
+// Additive Desktop Hybrid Sync Helpers (Web App behavior remains unchanged)
+// ============================================================================
+
+export function extractTimestampMillis(ts: unknown): number {
+  if (!ts) return 0;
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (typeof ts === 'object') {
+    const obj = ts as { toMillis?: () => number; seconds?: number; nanoseconds?: number };
+    if (typeof obj.toMillis === 'function') {
+      try {
+        return obj.toMillis();
+      } catch {
+        // fallback below
+      }
+    }
+    if (typeof obj.seconds === 'number' && Number.isFinite(obj.seconds)) {
+      const nanos = typeof obj.nanoseconds === 'number' ? obj.nanoseconds : 0;
+      return Math.floor(obj.seconds * 1000 + nanos / 1_000_000);
+    }
+  }
+  return 0;
+}
+
+export interface ServerTaskDocumentResult {
+  exists: boolean;
+  id: string;
+  serverRevision: number;
+  serverUpdatedAtMs: number;
+  rawData: Record<string, unknown> | null;
+}
+
+/**
+ * Verifies live Cloud Firestore server reachability using `getDocFromServer` rather than
+ * relying solely on `navigator.onLine`. Uses the existing `Month_Counters` collection where
+ * signed-in users are permitted to `get` a non-existent user-scoped probe ID cleanly.
+ */
+export async function probeFirestoreConnectivity(uid: string): Promise<boolean> {
+  const activeUid = auth.currentUser?.uid || uid;
+  if (!activeUid) return false;
+  try {
+    const probeRef = doc(db, 'Month_Counters', `${activeUid}__connectivity_probe`);
+    await getDocFromServer(probeRef);
+    return true;
+  } catch (err: any) {
+    const code = String(err?.code || '').toLowerCase();
+    // Permission errors still prove server roundtrip, whereas unavailable/network errors mean offline
+    if (code === 'permission-denied') {
+      return true;
+    }
+    return false;
+  }
+}
+
+/**
+ * Fetches the authoritative live Cloud Firestore document from server (bypassing SDK cache),
+ * preserving all known AND unknown/future fields verbatim.
+ */
+export async function fetchServerTaskDocument(taskId: string): Promise<ServerTaskDocumentResult> {
+  const currentAuthUid = auth.currentUser?.uid;
+  if (!currentAuthUid) {
+    throw new Error('Authentication required: Firebase user is not signed in.');
+  }
+
+  const snap = await getDocFromServer(doc(db, 'Tasks', taskId));
+  if (!snap.exists()) {
+    return {
+      exists: false,
+      id: taskId,
+      serverRevision: 0,
+      serverUpdatedAtMs: 0,
+      rawData: null,
+    };
+  }
+
+  const data = snap.data() as Record<string, unknown>;
+  if (data.ownerUid && data.ownerUid !== currentAuthUid) {
+    throw new Error('Permission denied: Task belongs to a different user.');
+  }
+
+  const serverRevision =
+    typeof data.syncRevision === 'number' && Number.isFinite(data.syncRevision)
+      ? Math.floor(data.syncRevision)
+      : 1;
+  const serverUpdatedAtMs =
+    extractTimestampMillis(data.updatedAt) || extractTimestampMillis(data.createdAt) || 0;
+
+  return {
+    exists: true,
+    id: snap.id,
+    serverRevision,
+    serverUpdatedAtMs,
+    rawData: {
+      ...data,
+      id: snap.id,
+      updatedAtMs: serverUpdatedAtMs,
+      createdAtMs: extractTimestampMillis(data.createdAt),
+    },
+  };
+}
+
+/**
+ * Idempotent task creation with a pre-generated deterministic Firestore document ID and `clientOpId`.
+ * Guarantees zero duplicate tasks even if the Desktop app crashes after Firestore commits
+ * but before SQLite records the server acknowledgement.
+ */
+export async function createTaskWithDeterministicId(
+  taskId: string,
+  taskPayload: Record<string, unknown>,
+  clientOpId: string
+): Promise<{
+  id: string;
+  taskNumber: number;
+  serverRevision: number;
+  serverUpdatedAtMs: number;
+  serverPayload: Record<string, unknown>;
+}> {
+  const currentAuthUid = auth.currentUser?.uid;
+  if (!currentAuthUid) {
+    throw new Error('Authentication required: Firebase user is not signed in.');
+  }
+
+  const monthYear = String(taskPayload.monthYear || '').trim();
+  if (!monthYear) {
+    throw new Error('Task monthYear is required.');
+  }
+
+  const taskRef = doc(db, 'Tasks', taskId);
+  const counterRef = doc(db, 'Month_Counters', `${currentAuthUid}_${monthYear}`);
+
+  // Fast idempotency check against live server before entering counter bootstrap
+  const existingServer = await fetchServerTaskDocument(taskId);
+  if (existingServer.exists && existingServer.rawData) {
+    const existingTaskNum = sanitizeTaskNumber(existingServer.rawData.taskNumber) ?? 1;
+    return {
+      id: taskId,
+      taskNumber: existingTaskNum,
+      serverRevision: existingServer.serverRevision,
+      serverUpdatedAtMs: existingServer.serverUpdatedAtMs,
+      serverPayload: existingServer.rawData,
+    };
+  }
+
+  // Bootstrap Month_Counters baseline if missing
+  let bootstrapBaseline: number | null = null;
+  const counterSnap = await getDoc(counterRef);
+  if (!counterSnap.exists()) {
+    const q = query(
+      collection(db, 'Tasks'),
+      where('ownerUid', '==', currentAuthUid),
+      where('monthYear', '==', monthYear)
+    );
+    const existingSnap = await getDocs(q);
+    let maxFound = 0;
+    existingSnap.docs.forEach((d) => {
+      const sanitized = sanitizeTaskNumber(d.data().taskNumber);
+      if (sanitized !== null && sanitized > maxFound) maxFound = sanitized;
+    });
+    bootstrapBaseline = maxFound;
+  }
+
+  let allocatedTaskNumber = 1;
+
+  await runTransaction(db, async (transaction) => {
+    const existingInTx = await transaction.get(taskRef);
+    if (existingInTx.exists()) {
+      const existingData = existingInTx.data();
+      allocatedTaskNumber = sanitizeTaskNumber(existingData.taskNumber) ?? 1;
+      return;
+    }
+
+    const freshCounterSnap = await transaction.get(counterRef);
+    let counterLast = 0;
+    if (freshCounterSnap.exists()) {
+      const raw = freshCounterSnap.data().lastTaskNumber;
+      const sanitized = sanitizeTaskNumber(raw);
+      counterLast =
+        sanitized ??
+        (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0);
+    } else if (bootstrapBaseline !== null) {
+      counterLast = bootstrapBaseline;
+    }
+
+    allocatedTaskNumber = counterLast + 1;
+
+    const {
+      id: _id,
+      syncStatus: _syncStatus,
+      createdAt: _cAt,
+      updatedAt: _uAt,
+      createdAtMs: _cMs,
+      updatedAtMs: _uMs,
+      ...rest
+    } = taskPayload;
+
+    const sanitizedPayload: Record<string, unknown> = Object.fromEntries(
+      Object.entries(rest).filter(([, value]) => value !== undefined)
+    );
+    if ('itemsDetails' in sanitizedPayload) {
+      const cleanedItems = sanitizeSavedItemDetailRows(sanitizedPayload.itemsDetails);
+      if (cleanedItems.length > 0) {
+        sanitizedPayload.itemsDetails = cleanedItems;
+      } else {
+        delete sanitizedPayload.itemsDetails;
+      }
+    }
+
+    transaction.set(taskRef, {
+      ...sanitizedPayload,
+      ownerUid: currentAuthUid,
+      monthYear,
+      taskNumber: allocatedTaskNumber,
+      syncRevision: 1,
+      lastClientOpId: clientOpId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    transaction.set(
+      counterRef,
+      {
+        ownerUid: currentAuthUid,
+        monthYear,
+        lastTaskNumber: allocatedTaskNumber,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  });
+
+  // Read back authoritative server document so SQLite records verified server timestamps & payload
+  const ackDoc = await fetchServerTaskDocument(taskId);
+  return {
+    id: taskId,
+    taskNumber: allocatedTaskNumber,
+    serverRevision: ackDoc.serverRevision || 1,
+    serverUpdatedAtMs: ackDoc.serverUpdatedAtMs || Date.now(),
+    serverPayload: ackDoc.rawData || {
+      ...taskPayload,
+      id: taskId,
+      ownerUid: currentAuthUid,
+      taskNumber: allocatedTaskNumber,
+      syncRevision: 1,
+      lastClientOpId: clientOpId,
+    },
+  };
+}
+
+/**
+ * Updates an existing Firestore task document with `syncRevision` and `lastClientOpId`,
+ * preserving unknown fields and reading back authoritative server metadata for acknowledgement.
+ */
+export async function updateTaskWithServerAck(
+  taskId: string,
+  payload: Record<string, unknown>,
+  nextRevision: number,
+  clientOpId: string
+): Promise<{
+  serverRevision: number;
+  serverUpdatedAtMs: number;
+  serverPayload: Record<string, unknown>;
+}> {
+  const currentAuthUid = auth.currentUser?.uid;
+  if (!currentAuthUid) {
+    throw new Error('Authentication required: Firebase user is not signed in.');
+  }
+
+  const {
+    id: _id,
+    ownerUid: _ownerUid,
+    taskNumber: _taskNumber,
+    syncStatus: _syncStatus,
+    createdAt: _cAt,
+    updatedAt: _uAt,
+    createdAtMs: _cMs,
+    updatedAtMs: _uMs,
+    ...rest
+  } = payload;
+
+  const dataToUpdate: Record<string, unknown> = Object.fromEntries(
+    Object.entries(rest).filter(([, value]) => value !== undefined)
+  );
+  if ('itemsDetails' in dataToUpdate) {
+    dataToUpdate.itemsDetails = sanitizeSavedItemDetailRows(dataToUpdate.itemsDetails);
+  }
+
+  await updateDoc(doc(db, 'Tasks', taskId), {
+    ...dataToUpdate,
+    ownerUid: currentAuthUid,
+    syncRevision: nextRevision,
+    lastClientOpId: clientOpId,
+    updatedAt: serverTimestamp(),
+  });
+
+  const ackDoc = await fetchServerTaskDocument(taskId);
+  return {
+    serverRevision: ackDoc.serverRevision || nextRevision,
+    serverUpdatedAtMs: ackDoc.serverUpdatedAtMs || Date.now(),
+    serverPayload: ackDoc.rawData || {
+      ...dataToUpdate,
+      id: taskId,
+      ownerUid: currentAuthUid,
+      syncRevision: nextRevision,
+      lastClientOpId: clientOpId,
+    },
+  };
+}
+
+/**
+ * Idempotent master record creation with deterministic document ID (`setDoc` with merge)
+ * so retries never create duplicate Account, Status, or Category records.
+ */
+export async function createMasterWithDeterministicId(
+  collectionName: 'Account_List' | 'Status_List' | 'Category_List',
+  docId: string,
+  payload: Record<string, unknown>
+): Promise<void> {
+  const currentAuthUid = auth.currentUser?.uid;
+  if (!currentAuthUid) {
+    throw new Error('Authentication required: Firebase user is not signed in.');
+  }
+
+  const { id: _id, createdAt: _cAt, updatedAt: _uAt, ...rest } = payload;
+  const cleaned = Object.fromEntries(
+    Object.entries(rest).filter(([, value]) => value !== undefined)
+  );
+
+  await setDoc(
+    doc(db, collectionName, docId),
+    {
+      ...cleaned,
+      ownerUid: currentAuthUid,
+      createdAt: serverTimestamp(),
+      ...(collectionName === 'Category_List' ? { updatedAt: serverTimestamp() } : {}),
+    },
+    { merge: true }
+  );
+}
+
+/**
+ * Subscribes to raw Firestore task documents (preserving all unknown/future fields and
+ * server revisions/timestamps) for Desktop SQLite snapshot reconciliation.
+ */
+export function subscribeToRawTasksSnapshot(
+  uid: string,
+  monthYear: string,
+  onUpdate: (
+    records: Array<{
+      id: string;
+      taskNumber: number;
+      status: string;
+      serverRevision: number;
+      serverUpdatedAtMs: number;
+      payload: Record<string, unknown>;
+    }>
+  ) => void,
+  onError?: (error: Error) => void
+): () => void {
+  if (!uid) {
+    return () => {};
+  }
+
+  const q = query(
+    collection(db, 'Tasks'),
+    where('ownerUid', '==', uid),
+    where('monthYear', '==', monthYear)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      // Only reconcile confirmed server snapshots (never push unconfirmed SDK local writes as synced)
+      if (snapshot.metadata.fromCache && snapshot.metadata.hasPendingWrites) {
+        return;
+      }
+
+      const records = snapshot.docs.map((docSnap) => {
+        const raw = docSnap.data() as Record<string, unknown>;
+        const mapped = mapTaskDocumentData(docSnap.id, raw, uid, monthYear);
+        const serverRevision =
+          typeof raw.syncRevision === 'number' && Number.isFinite(raw.syncRevision)
+            ? Math.floor(raw.syncRevision)
+            : 1;
+        const serverUpdatedAtMs =
+          extractTimestampMillis(raw.updatedAt) || extractTimestampMillis(raw.createdAt) || 0;
+
+        // Spread `raw` FIRST so any unknown/future Firestore fields are preserved alongside normalized known fields
+        const fullPayload: Record<string, unknown> = {
+          ...raw,
+          ...mapped,
+          id: docSnap.id,
+          ownerUid: mapped.ownerUid,
+          syncRevision: serverRevision,
+          createdAtMs: extractTimestampMillis(raw.createdAt),
+          updatedAtMs: serverUpdatedAtMs,
+        };
+        delete fullPayload.createdAt;
+        delete fullPayload.updatedAt;
+
+        return {
+          id: docSnap.id,
+          taskNumber: mapped.taskNumber,
+          status: mapped.status,
+          serverRevision,
+          serverUpdatedAtMs,
+          payload: fullPayload,
+        };
+      });
+
+      onUpdate(records);
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+}
+
