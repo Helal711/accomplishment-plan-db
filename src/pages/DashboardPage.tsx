@@ -15,6 +15,7 @@ import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
 import { DoneStatusConfirmDialog } from '../components/DoneStatusConfirmDialog';
 import { ConflictResolutionModal } from '../components/ConflictResolutionModal';
 import { DeveloperFooter } from '../components/DeveloperFooter';
+import { AdvanceSettlementSummaryBanner } from '../components/AdvanceSettlementAlerts';
 import { useSync } from '../context/SyncContext';
 import {
   DEFAULT_DASHBOARD_MONTH,
@@ -341,6 +342,7 @@ export const DashboardPage: React.FC = () => {
             playInitialEntrance ? 'animate-dashboard-enter' : ''
           }`}
         >
+          <AdvanceSettlementSummaryBanner />
 
           {loadingTasks ? (
             <div className="py-20 text-center">

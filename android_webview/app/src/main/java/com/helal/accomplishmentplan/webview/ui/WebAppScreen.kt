@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Message
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -72,6 +73,7 @@ import com.helal.accomplishmentplan.webview.webview.BlobDownloadHookScript
 import com.helal.accomplishmentplan.webview.webview.DownloadBridge
 import com.helal.accomplishmentplan.webview.webview.DownloadUtils
 import com.helal.accomplishmentplan.webview.webview.FileUploadHelper
+import com.helal.accomplishmentplan.webview.webview.NotificationBridge
 import com.helal.accomplishmentplan.webview.webview.UrlNavigationPolicy
 import com.helal.accomplishmentplan.webview.webview.WebViewConfigurator
 import kotlinx.coroutines.launch
@@ -190,6 +192,47 @@ fun WebAppScreen(
         )
     }
 
+    val notifyPermissionChangedToWeb: (String) -> Unit = { permStatus ->
+        webViewRef?.post {
+            webViewRef?.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('apdb-notification-permission-changed', { detail: { status: '$permStatus' } }));",
+                null
+            )
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notifyPermissionChangedToWeb(if (granted) "granted" else "denied")
+    }
+
+    val notificationBridge = remember(context) {
+        NotificationBridge(
+            context = context,
+            onRequestPermission = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val alreadyGranted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (alreadyGranted) {
+                        notifyPermissionChangedToWeb("granted")
+                    } else {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                } else {
+                    val status = if (androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+                        "granted"
+                    } else {
+                        "denied"
+                    }
+                    notifyPermissionChangedToWeb(status)
+                }
+            }
+        )
+    }
+
     val closeOAuthPopup: () -> Unit = {
         popupWebView?.apply {
             stopLoading()
@@ -252,7 +295,7 @@ fun WebAppScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
-                        WebViewConfigurator.configure(this, downloadBridge)
+                        WebViewConfigurator.configure(this, downloadBridge, notificationBridge)
 
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(

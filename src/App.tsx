@@ -2,6 +2,8 @@ import React from 'react';
 import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { SyncProvider } from './context/SyncContext';
+import { AdvanceSettlementProvider } from './context/AdvanceSettlementContext';
+import { AdvanceSettlementToastStack } from './components/AdvanceSettlementAlerts';
 import { AuthPage } from './pages/AuthPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { TaskFormPage } from './pages/TaskFormPage';
@@ -45,43 +47,46 @@ export const App: React.FC = () => {
   return (
     <AuthProvider>
       <SyncProvider>
-        <HashRouter>
-          <Routes>
-            <Route
-              path="/auth"
-              element={
-                <AuthRoute>
-                  <AuthPage />
-                </AuthRoute>
-              }
-            />
-            <Route
-              path="/"
-              element={
-                <ProtectedRoute>
-                  <DashboardPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/tasks/new"
-              element={
-                <ProtectedRoute>
-                  <TaskFormPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/tasks/:taskId"
-              element={
-                <ProtectedRoute>
-                  <TaskFormPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </HashRouter>
+        <AdvanceSettlementProvider>
+          <HashRouter>
+            <Routes>
+              <Route
+                path="/auth"
+                element={
+                  <AuthRoute>
+                    <AuthPage />
+                  </AuthRoute>
+                }
+              />
+              <Route
+                path="/"
+                element={
+                  <ProtectedRoute>
+                    <DashboardPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/tasks/new"
+                element={
+                  <ProtectedRoute>
+                    <TaskFormPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/tasks/:taskId"
+                element={
+                  <ProtectedRoute>
+                    <TaskFormPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+            <AdvanceSettlementToastStack />
+          </HashRouter>
+        </AdvanceSettlementProvider>
       </SyncProvider>
     </AuthProvider>
   );

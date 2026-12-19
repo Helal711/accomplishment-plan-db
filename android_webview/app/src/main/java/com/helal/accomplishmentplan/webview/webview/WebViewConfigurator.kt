@@ -10,7 +10,8 @@ object WebViewConfigurator {
     @SuppressLint("SetJavaScriptEnabled")
     fun configure(
         webView: WebView,
-        downloadBridge: DownloadBridge? = null
+        downloadBridge: DownloadBridge? = null,
+        notificationBridge: NotificationBridge? = null
     ) {
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
@@ -50,6 +51,9 @@ object WebViewConfigurator {
 
         if (downloadBridge != null) {
             webView.addJavascriptInterface(downloadBridge, "AndroidDownloadBridge")
+        }
+        if (notificationBridge != null) {
+            webView.addJavascriptInterface(notificationBridge, "AndroidNotificationBridge")
         }
     }
 }

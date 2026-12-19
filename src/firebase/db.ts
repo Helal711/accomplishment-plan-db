@@ -26,6 +26,11 @@ import {
   DEFAULT_CATEGORIES,
 } from '../types';
 import { sanitizeSavedItemDetailRows } from '../utils/itemsDetails';
+import {
+  isAdvanceDoneStatus,
+  isAdvanceSettlementEligibleStatus,
+  parseAdvanceDoneTimestampMillis,
+} from '../utils/advanceSettlement';
 
 /**
  * Diagnostic logger that safely logs collection, operation, auth UID, and payload ownerUid.
@@ -136,6 +141,9 @@ function mapTaskDocumentData(
       data.supplier
     ),
     itemsDetails: sanitizeSavedItemDetailRows(data.itemsDetails),
+    ...(data.advanceDoneAt !== undefined && data.advanceDoneAt !== null
+      ? { advanceDoneAt: data.advanceDoneAt }
+      : {}),
     createdAt: data.createdAt,
     updatedAt: data.updatedAt,
   };
@@ -190,6 +198,46 @@ export function subscribeToTasks(
     },
     (err) => {
       console.error('[Firestore Diagnostics] Error subscribing to Tasks:', err);
+      if (onError) onError(err);
+    }
+  );
+}
+
+/**
+ * Subscribes strictly to the authenticated user's own Advance Done & Payment Approval Ready
+ * tasks across ALL months (using only the single-field `ownerUid` filter so zero composite
+ * Firestore indexes are required and case-insensitive status matching works cleanly).
+ */
+export function subscribeToAdvanceSettlementTasks(
+  uid: string,
+  onUpdate: (tasks: TaskItem[]) => void,
+  onError?: (error: Error) => void
+): () => void {
+  if (!uid) {
+    onUpdate([]);
+    return () => {};
+  }
+
+  logFirestoreOp('Tasks', 'subscribe_advance_settlement', uid);
+
+  const q = query(collection(db, 'Tasks'), where('ownerUid', '==', uid));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: TaskItem[] = [];
+      snapshot.docs.forEach((docSnap) => {
+        const data = docSnap.data();
+        if (data.ownerUid && data.ownerUid !== uid) return;
+        const mapped = mapTaskDocumentData(docSnap.id, data, uid);
+        if (isAdvanceSettlementEligibleStatus(mapped.status)) {
+          items.push(mapped);
+        }
+      });
+      onUpdate(sortTasksDeterministically(items));
+    },
+    (err) => {
+      console.error('[Firestore Diagnostics] Error subscribing to Advance Settlement tasks:', err);
       if (onError) onError(err);
     }
   );
@@ -411,6 +459,11 @@ export async function addTask(task: Omit<TaskItem, 'id'>): Promise<string> {
           delete sanitizedTaskPayload.itemsDetails;
         }
       }
+      // Never accept a caller-provided advanceDoneAt; stamp serverTimestamp() only if created directly as Advance Done
+      delete sanitizedTaskPayload.advanceDoneAt;
+      if (isAdvanceDoneStatus(String(sanitizedTaskPayload.status || ''))) {
+        sanitizedTaskPayload.advanceDoneAt = serverTimestamp();
+      }
       transaction.set(newTaskRef, {
         ...sanitizedTaskPayload,
         ownerUid: currentAuthUid,
@@ -449,7 +502,7 @@ export async function updateTask(
   logFirestoreOp('Tasks', 'update', currentAuthUid, taskId);
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { id, ownerUid, taskNumber, ...rawUpdates } = updates;
+  const { id, ownerUid, taskNumber, advanceDoneAt: _ignoredAdvanceDoneAt, ...rawUpdates } = updates;
   const dataToUpdate: Record<string, unknown> = Object.fromEntries(
     Object.entries(rawUpdates).filter(([, value]) => value !== undefined)
   );
@@ -457,6 +510,31 @@ export async function updateTask(
     dataToUpdate.itemsDetails = sanitizeSavedItemDetailRows(dataToUpdate.itemsDetails);
   }
   const docRef = doc(db, 'Tasks', taskId);
+
+  // Safe conditional write-once stamp when setting status to Advance Done.
+  // Never overwrites an existing advanceDoneAt timestamp and preserves all unknown/custom fields.
+  if (typeof dataToUpdate.status === 'string' && isAdvanceDoneStatus(dataToUpdate.status)) {
+    await runTransaction(db, async (transaction) => {
+      const freshSnap = await transaction.get(docRef);
+      if (!freshSnap.exists()) {
+        throw new Error('Task not found.');
+      }
+      const freshData = freshSnap.data();
+      if (freshData.ownerUid && freshData.ownerUid !== currentAuthUid) {
+        throw new Error('Permission denied: You do not own this task document.');
+      }
+      const hasExistingAdvanceDoneAt =
+        parseAdvanceDoneTimestampMillis(freshData.advanceDoneAt) !== null;
+
+      transaction.update(docRef, {
+        ...dataToUpdate,
+        ownerUid: currentAuthUid,
+        ...(!hasExistingAdvanceDoneAt ? { advanceDoneAt: serverTimestamp() } : {}),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    return;
+  }
 
   await updateDoc(docRef, {
     ...dataToUpdate,
@@ -576,7 +654,7 @@ export async function deleteTask(taskId: string, monthYear?: string, ownerUid?: 
   throw new Error(`Failed to delete and renumber task after ${maxAttempts} attempts: ${lastError?.message || 'Transaction aborted'}`);
 }
 
-// Quick status change
+// Quick status change with atomic write-once advanceDoneAt stamping
 export async function quickUpdateTaskStatus(
   taskId: string,
   newStatus: string
@@ -586,6 +664,29 @@ export async function quickUpdateTaskStatus(
 
   logFirestoreOp('Tasks', 'quickUpdateStatus', currentAuthUid, taskId);
   const docRef = doc(db, 'Tasks', taskId);
+
+  if (isAdvanceDoneStatus(newStatus)) {
+    await runTransaction(db, async (transaction) => {
+      const freshSnap = await transaction.get(docRef);
+      if (!freshSnap.exists()) {
+        throw new Error('Task not found.');
+      }
+      const freshData = freshSnap.data();
+      if (freshData.ownerUid && freshData.ownerUid !== currentAuthUid) {
+        throw new Error('Permission denied: You do not own this task document.');
+      }
+      const hasExistingAdvanceDoneAt =
+        parseAdvanceDoneTimestampMillis(freshData.advanceDoneAt) !== null;
+
+      transaction.update(docRef, {
+        status: newStatus,
+        ...(!hasExistingAdvanceDoneAt ? { advanceDoneAt: serverTimestamp() } : {}),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    return;
+  }
+
   await updateDoc(docRef, {
     status: newStatus,
     updatedAt: serverTimestamp(),
@@ -1153,6 +1254,7 @@ export async function updateTaskWithServerAck(
     ownerUid: _ownerUid,
     taskNumber: _taskNumber,
     syncStatus: _syncStatus,
+    advanceDoneAt: _advanceDoneAt,
     createdAt: _cAt,
     updatedAt: _uAt,
     createdAtMs: _cMs,

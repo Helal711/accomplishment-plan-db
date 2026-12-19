@@ -32,6 +32,7 @@ export interface TaskItem {
   syncRevision?: number;
   lastClientOpId?: string;
   syncStatus?: 'synced' | 'pending' | 'syncing' | 'failed' | 'conflict';
+  advanceDoneAt?: any;
   createdAt?: any;
   updatedAt?: any;
 }

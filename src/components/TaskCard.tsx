@@ -1,8 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Building2, ChevronDown, Trash2, Edit3 } from 'lucide-react';
+import { Building2, ChevronDown, Trash2, Edit3, AlertTriangle } from 'lucide-react';
 import { TaskItem, Priority } from '../types';
 import { getStatusColor } from '../utils/statusColors';
 import { formatOptionalNumericText, sanitizeOptionalFieldForInput } from '../utils/purchaseAmount';
+import { useAdvanceSettlement } from '../context/AdvanceSettlementContext';
+import { evaluateAdvanceSettlement } from '../utils/advanceSettlement';
 
 export { getStatusColor };
 
@@ -52,18 +54,28 @@ export const TaskCard: React.FC<TaskCardProps> = ({
   const trimmedSupplierName = (task.supplierName || '').trim();
 
   const statusColors = getStatusColor(task.status);
+  const { isEnabled: isSettlementEnabled, nowMs } = useAdvanceSettlement();
+  const settlementInfo = isSettlementEnabled
+    ? evaluateAdvanceSettlement(task, nowMs)
+    : null;
+  const isDangerCard = Boolean(settlementInfo?.isDanger);
 
   return (
     <div
       onClick={onCardClick}
+      data-advance-severity={
+        settlementInfo?.isEligible ? settlementInfo.severity : undefined
+      }
       style={
         animateEntrance && entranceDelayMs > 0
           ? { animationDelay: `${entranceDelayMs}ms` }
           : undefined
       }
-      className={`task-card-interactive group relative bg-white rounded-lg border border-app-border hover:border-blue-400 cursor-pointer p-3 sm:p-3.5 select-none ${
-        animateEntrance ? 'animate-card-enter' : ''
-      }`}
+      className={`task-card-interactive group relative rounded-lg border cursor-pointer p-3 sm:p-3.5 select-none ${
+        isDangerCard
+          ? 'bg-red-50/90 border-red-400 hover:border-red-600 ring-1 ring-red-200/80'
+          : 'bg-white border-app-border hover:border-blue-400'
+      } ${animateEntrance ? 'animate-card-enter' : ''}`}
     >
       {/* Row 1: Task Title & Priority Badge */}
       <div className="flex items-center justify-between gap-2">
@@ -116,8 +128,54 @@ export const TaskCard: React.FC<TaskCardProps> = ({
         )}
       </div>
 
+      {/* Advance Settlement Countdown / Danger Indicator (Advance Done & Payment Approval Ready only) */}
+      {settlementInfo?.isEligible && (
+        <div
+          data-testid={`task-advance-settlement-${task.id}`}
+          className="my-1.5 flex items-center flex-wrap gap-1.5"
+        >
+          {settlementInfo.hasValidAdvanceDoneDate && settlementInfo.displayText ? (
+            <span
+              className={`inline-flex items-center gap-1.5 text-[11.5px] font-semibold px-2 py-0.5 rounded-md border max-w-full ${
+                settlementInfo.isDanger
+                  ? 'bg-red-100 text-red-900 border-red-300'
+                  : 'bg-slate-50 text-slate-700 border-slate-200'
+              }`}
+            >
+              {settlementInfo.isDanger && (
+                <AlertTriangle
+                  data-testid={`task-advance-danger-icon-${task.id}`}
+                  className="w-3.5 h-3.5 text-red-600 flex-shrink-0"
+                  aria-label={settlementInfo.isOverdue ? 'Overdue advance warning' : 'Urgent advance warning'}
+                />
+              )}
+              <span className="break-words">{settlementInfo.displayText}</span>
+              {settlementInfo.isOverdue && (
+                <span
+                  data-testid={`task-advance-overdue-badge-${task.id}`}
+                  className="ml-0.5 text-[9.5px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-700 text-white leading-none flex-shrink-0"
+                >
+                  Overdue
+                </span>
+              )}
+            </span>
+          ) : settlementInfo.isLegacyMissingDate ? (
+            <span
+              data-testid={`task-advance-legacy-missing-${task.id}`}
+              className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md border bg-amber-50 text-amber-800 border-amber-200"
+            >
+              <span>Advance Done date not recorded (legacy task)</span>
+            </span>
+          ) : null}
+        </div>
+      )}
+
       {/* Row 3: Unit Chip, Account info & Status Pill */}
-      <div className="flex items-center justify-between gap-2 mt-2 pt-1 border-t border-gray-100">
+      <div
+        className={`flex items-center justify-between gap-2 mt-2 pt-1 border-t ${
+          isDangerCard ? 'border-red-200/80' : 'border-gray-100'
+        }`}
+      >
         <div className="flex items-center space-x-1.5 flex-wrap gap-y-1">
           {/* Unit chip */}
           <div className="inline-flex items-center space-x-1 bg-unit-bg text-unit-text text-[11.5px] font-medium px-2 py-0.5 rounded">

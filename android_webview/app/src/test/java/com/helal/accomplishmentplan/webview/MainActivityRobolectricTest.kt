@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.test.core.app.ApplicationProvider
+import com.helal.accomplishmentplan.webview.webview.NotificationBridge
 import com.helal.accomplishmentplan.webview.webview.WebViewConfigurator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,6 +38,7 @@ class MainActivityRobolectricTest {
         assertTrue(permissions.contains(Manifest.permission.INTERNET))
         assertTrue(permissions.contains(Manifest.permission.ACCESS_NETWORK_STATE))
         assertTrue(permissions.contains(Manifest.permission.CAMERA))
+        assertTrue(permissions.contains(Manifest.permission.POST_NOTIFICATIONS))
 
         // Play policy: zero broad storage permissions
         assertFalse(permissions.contains(Manifest.permission.READ_EXTERNAL_STORAGE))
@@ -76,5 +78,20 @@ class MainActivityRobolectricTest {
         val activity = controller.get()
         assertNotNull(activity)
         controller.stop().destroy()
+    }
+
+    @Test
+    fun `notification bridge registers cleanly and handles permission status safely`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val bridge = NotificationBridge(
+            context = context,
+            onRequestPermission = {}
+        )
+        assertTrue(bridge.isSupported())
+        val status = bridge.getPermissionStatus()
+        assertTrue(status in setOf("granted", "denied", "default"))
+
+        val webView = WebView(context)
+        WebViewConfigurator.configure(webView, notificationBridge = bridge)
     }
 }

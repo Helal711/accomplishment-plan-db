@@ -59,6 +59,8 @@ import {
   calculatePurchasedAmount,
 } from '../utils/purchaseAmount';
 import { formatIsoDateToDisplay, parseDisplayDateToIso } from '../utils/dateUtils';
+import { useAdvanceSettlement } from '../context/AdvanceSettlementContext';
+import { evaluateAdvanceSettlement } from '../utils/advanceSettlement';
 import { ItemsDetailsCard } from '../components/ItemsDetailsCard';
 import {
   EditableItemDetailField,
@@ -110,6 +112,11 @@ export const TaskFormPage: React.FC = () => {
   );
   const [monthYear, setMonthYear] = useState(initialTask?.monthYear || initialMonth);
   const [taskNumber, setTaskNumber] = useState(initialTask?.taskNumber || 1);
+  // Strictly read-only display state; never written into update payloads so permanent date cannot be overwritten
+  const [readOnlyAdvanceDoneAt, setReadOnlyAdvanceDoneAt] = useState<any>(
+    initialTask?.advanceDoneAt
+  );
+  const { isEnabled: isSettlementEnabled, nowMs: settlementNowMs } = useAdvanceSettlement();
   const [originalSnapshot, setOriginalSnapshot] = useState<EditableTaskSnapshot>(() => {
     const initPurchase = initPurchaseAmountState(initialTask);
     return normalizeEditableTaskSnapshot({
@@ -210,6 +217,7 @@ export const TaskFormPage: React.FC = () => {
         setRemarks(fetched.remarks || '');
         setMonthYear(fetched.monthYear || initialMonth);
         setTaskNumber(fetched.taskNumber || 1);
+        setReadOnlyAdvanceDoneAt(fetched.advanceDoneAt);
         setItemsDetailsRows(initEditableItemDetailRows(sanitizedItems));
         setOriginalSnapshot(
           normalizeEditableTaskSnapshot({
@@ -1124,6 +1132,47 @@ export const TaskFormPage: React.FC = () => {
                   );
                 })()}
               </div>
+
+              {isSettlementEnabled && !isNew && (() => {
+                const info = evaluateAdvanceSettlement(
+                  { status, advanceDoneAt: readOnlyAdvanceDoneAt },
+                  settlementNowMs
+                );
+                if (!info.isEligible) return null;
+                if (info.hasValidAdvanceDoneDate && info.displayText) {
+                  return (
+                    <div
+                      data-testid="task-form-advance-settlement-info"
+                      className={`mt-2 px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center justify-between gap-2 flex-wrap ${
+                        info.isDanger
+                          ? 'bg-red-50 border-red-300 text-red-900'
+                          : 'bg-slate-50 border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <span>{info.displayText}</span>
+                      {info.isOverdue ? (
+                        <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-red-700 text-white">
+                          Overdue
+                        </span>
+                      ) : info.isDanger ? (
+                        <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-red-600 text-white">
+                          Urgent
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-medium text-slate-500">Permanent date (read-only)</span>
+                      )}
+                    </div>
+                  );
+                }
+                if (info.isLegacyMissingDate) {
+                  return (
+                    <div className="mt-2 px-3 py-1.5 rounded-lg border bg-amber-50 border-amber-200 text-amber-800 text-[11px] font-medium">
+                      Advance Done date not recorded (legacy task — no date will be fabricated).
+                    </div>
+                  );
+                }
+                return null;
+              })()}
             </div>
 
             {/* 8. Remarks */}

@@ -1,0 +1,388 @@
+import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  AlertTriangle,
+  Bell,
+  BellOff,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Info,
+  X,
+} from 'lucide-react';
+import { useAdvanceSettlement } from '../context/AdvanceSettlementContext';
+import { ADVANCE_SETTLEMENT_MESSAGE } from '../utils/advanceSettlement';
+
+/**
+ * In-app reminder toast stack shown cleanly whenever a daily, urgent (Day-5+),
+ * or overdue (Day-10+) Advance Settlement reminder triggers.
+ * Also serves as the guaranteed fallback when browser or Android WebView system
+ * notifications are denied or unsupported.
+ */
+export const AdvanceSettlementToastStack: React.FC = () => {
+  const { isEnabled, activeToasts, dismissToast, dismissAllToasts } = useAdvanceSettlement();
+  const navigate = useNavigate();
+
+  if (!isEnabled || activeToasts.length === 0) return null;
+
+  return (
+    <div
+      data-testid="advance-settlement-toast-stack"
+      aria-live="polite"
+      className="fixed bottom-14 left-2 right-2 sm:left-4 sm:right-auto sm:w-[400px] z-50 flex flex-col gap-2 pointer-events-none"
+    >
+      {activeToasts.length > 1 && (
+        <div className="flex justify-end pointer-events-auto">
+          <button
+            type="button"
+            onClick={dismissAllToasts}
+            className="text-[11px] font-semibold text-gray-700 bg-white/95 hover:bg-gray-100 border border-gray-300 px-2.5 py-1 rounded-full shadow-sm transition-colors"
+          >
+            Dismiss all ({activeToasts.length})
+          </button>
+        </div>
+      )}
+
+      {activeToasts.map((alert) => {
+        const isDanger = alert.kind === 'urgent' || alert.kind === 'overdue';
+        const isOverdue = alert.kind === 'overdue';
+
+        return (
+          <div
+            key={alert.alertId}
+            role={isDanger ? 'alert' : 'status'}
+            data-testid={`advance-reminder-toast-${alert.taskId}`}
+            className={`pointer-events-auto rounded-xl border shadow-xl p-3 animate-toast-enter ${
+              isDanger
+                ? 'bg-red-50 border-red-400 text-red-950'
+                : 'bg-blue-50 border-blue-300 text-blue-950'
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              <div
+                className={`mt-0.5 flex-shrink-0 w-7 h-7 rounded-full flex items-center justify-center ${
+                  isDanger ? 'bg-red-100 text-red-600' : 'bg-blue-100 text-blue-600'
+                }`}
+              >
+                {isDanger ? (
+                  <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Bell className="w-4 h-4" aria-hidden="true" />
+                )}
+              </div>
+
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center flex-wrap gap-1.5 mb-0.5">
+                  <span
+                    className={`text-[11px] font-bold uppercase tracking-wide ${
+                      isDanger ? 'text-red-700' : 'text-blue-700'
+                    }`}
+                  >
+                    {isOverdue ? 'Overdue' : isDanger ? 'Urgent' : 'Settlement Reminder'}
+                  </span>
+                  <span
+                    className={`text-[10.5px] font-bold px-1.5 py-0.5 rounded-full ${
+                      isDanger ? 'bg-red-600 text-white' : 'bg-blue-600 text-white'
+                    }`}
+                  >
+                    Day-{alert.dayCount}
+                  </span>
+                </div>
+
+                <p className="text-xs font-bold truncate">
+                  #{alert.taskNumber}. {alert.description}
+                </p>
+
+                <p className="text-[11px] opacity-80 mt-0.5">
+                  Advance Done: {alert.formattedDate}
+                  {alert.monthYear ? ` • ${alert.monthYear}` : ''}
+                </p>
+
+                <p
+                  className={`text-xs font-semibold mt-1 leading-snug ${
+                    isDanger ? 'text-red-800' : 'text-blue-900'
+                  }`}
+                >
+                  {alert.message}
+                </p>
+
+                <div className="flex items-center gap-2 mt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dismissToast(alert.alertId);
+                      navigate(`/tasks/${alert.taskId}`);
+                    }}
+                    className={`text-[11px] font-semibold px-2.5 py-1 rounded-md transition-colors ${
+                      isDanger
+                        ? 'bg-red-600 hover:bg-red-700 text-white'
+                        : 'bg-blue-600 hover:bg-blue-700 text-white'
+                    }`}
+                  >
+                    Open Task
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => dismissToast(alert.alertId)}
+                    className={`text-[11px] font-semibold px-2 py-1 rounded-md transition-colors ${
+                      isDanger
+                        ? 'text-red-800 hover:bg-red-100'
+                        : 'text-blue-800 hover:bg-blue-100'
+                    }`}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => dismissToast(alert.alertId)}
+                aria-label="Close reminder"
+                className={`p-1 rounded-md flex-shrink-0 transition-colors ${
+                  isDanger ? 'text-red-500 hover:bg-red-100' : 'text-blue-500 hover:bg-blue-100'
+                }`}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+/**
+ * Compact Dashboard banner summarizing active Advance Settlement countdowns,
+ * Day-5+ danger / Day-10+ overdue tasks, legacy tasks missing `advanceDoneAt`,
+ * and the single user-initiated notification permission action.
+ */
+export const AdvanceSettlementSummaryBanner: React.FC = () => {
+  const {
+    isEnabled,
+    activeCountdownTasks,
+    dangerTasks,
+    overdueTasks,
+    legacyMissingDateTasks,
+    permissionState,
+    notificationPlatform,
+    shouldShowEnablePrompt,
+    enableSystemNotifications,
+    dismissPermissionPrompt,
+  } = useAdvanceSettlement();
+  const [expanded, setExpanded] = useState(false);
+  const navigate = useNavigate();
+
+  if (!isEnabled) return null;
+  if (activeCountdownTasks.length === 0 && legacyMissingDateTasks.length === 0) return null;
+
+  const hasDanger = dangerTasks.length > 0;
+  const hasOverdue = overdueTasks.length > 0;
+
+  return (
+    <section
+      data-testid="advance-settlement-summary-banner"
+      aria-label="Advance Settlement Alerts"
+      className={`mb-2 sm:mb-3 rounded-xl border p-2.5 sm:p-3 transition-colors ${
+        hasDanger
+          ? 'bg-red-50 border-red-300 text-red-950'
+          : activeCountdownTasks.length > 0
+            ? 'bg-blue-50/80 border-blue-200 text-blue-950'
+            : 'bg-amber-50 border-amber-200 text-amber-950'
+      }`}
+    >
+      <div className="flex items-start sm:items-center justify-between gap-2 flex-wrap">
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          data-testid="advance-settlement-banner-toggle"
+          className="flex items-center gap-2 text-left min-w-0 flex-1"
+        >
+          <span
+            className={`w-7 h-7 rounded-full flex items-center justify-center flex-shrink-0 ${
+              hasDanger
+                ? 'bg-red-100 text-red-600'
+                : activeCountdownTasks.length > 0
+                  ? 'bg-blue-100 text-blue-600'
+                  : 'bg-amber-100 text-amber-700'
+            }`}
+          >
+            {hasDanger ? (
+              <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+            ) : activeCountdownTasks.length > 0 ? (
+              <Clock className="w-4 h-4" aria-hidden="true" />
+            ) : (
+              <Info className="w-4 h-4" aria-hidden="true" />
+            )}
+          </span>
+
+          <div className="min-w-0">
+            <div className="flex items-center flex-wrap gap-1.5">
+              <span className="text-xs font-bold">
+                Advance Settlement Tracker ({activeCountdownTasks.length})
+              </span>
+              {hasOverdue && (
+                <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-red-700 text-white">
+                  {overdueTasks.length} Overdue
+                </span>
+              )}
+              {!hasOverdue && hasDanger && (
+                <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-red-600 text-white">
+                  {dangerTasks.length} Urgent (Day-5+)
+                </span>
+              )}
+              {legacyMissingDateTasks.length > 0 && (
+                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                  {legacyMissingDateTasks.length} Missing Date
+                </span>
+              )}
+            </div>
+            {hasDanger && (
+              <p className="text-[11px] font-medium text-red-800 mt-0.5 leading-snug">
+                {ADVANCE_SETTLEMENT_MESSAGE}
+              </p>
+            )}
+          </div>
+        </button>
+
+        <div className="flex items-center gap-1.5 flex-shrink-0">
+          {shouldShowEnablePrompt && (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="enable-advance-notifications-btn"
+                onClick={() => void enableSystemNotifications()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-app-primary hover:bg-app-dark-blue text-white transition-colors"
+              >
+                <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Enable Alerts</span>
+              </button>
+              <button
+                type="button"
+                onClick={dismissPermissionPrompt}
+                aria-label="Dismiss notification permission prompt"
+                title="Not now"
+                className="p-1 rounded-md text-gray-500 hover:bg-black/5 transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setExpanded((prev) => !prev)}
+            aria-expanded={expanded}
+            aria-label={expanded ? 'Collapse settlement alerts' : 'Expand settlement alerts'}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold hover:bg-black/5 transition-colors"
+          >
+            <span className="hidden sm:inline">{expanded ? 'Hide' : 'Details'}</span>
+            {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+      </div>
+
+      {expanded && (
+        <div
+          data-testid="advance-settlement-banner-details"
+          className="mt-2.5 pt-2.5 border-t border-black/10 space-y-2"
+        >
+          {activeCountdownTasks.length > 0 && (
+            <div className="space-y-1.5">
+              {activeCountdownTasks.map(({ task, evaluation }) => (
+                <button
+                  key={task.id}
+                  type="button"
+                  onClick={() => navigate(`/tasks/${task.id}`, { state: { task } })}
+                  className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-xs flex items-center justify-between gap-2 transition-colors ${
+                    evaluation.isDanger
+                      ? 'bg-white border-red-300 hover:border-red-500 text-red-900'
+                      : 'bg-white border-blue-200 hover:border-blue-400 text-gray-900'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold truncate">
+                      #{task.taskNumber}. {task.description}
+                    </div>
+                    <div className="text-[11px] opacity-80 flex items-center flex-wrap gap-x-1.5">
+                      <span>{evaluation.displayText}</span>
+                      <span>•</span>
+                      <span>{task.status}</span>
+                      {task.monthYear && (
+                        <>
+                          <span>•</span>
+                          <span>{task.monthYear}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {evaluation.isOverdue ? (
+                    <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-red-700 text-white flex-shrink-0">
+                      Overdue
+                    </span>
+                  ) : evaluation.isDanger ? (
+                    <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0" aria-hidden="true" />
+                  ) : null}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {legacyMissingDateTasks.length > 0 && (
+            <div
+              data-testid="legacy-missing-advance-date-notice"
+              className="rounded-lg border border-amber-300 bg-amber-50/90 p-2 text-[11px] text-amber-900"
+            >
+              <div className="font-bold flex items-center gap-1.5">
+                <Info className="w-3.5 h-3.5 text-amber-700 flex-shrink-0" aria-hidden="true" />
+                <span>Legacy records missing Advance Done date ({legacyMissingDateTasks.length})</span>
+              </div>
+              <p className="mt-0.5 opacity-90">
+                No date was invented for these older tasks. Please review them manually:
+              </p>
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {legacyMissingDateTasks.map(({ task }) => (
+                  <button
+                    key={task.id}
+                    type="button"
+                    onClick={() => navigate(`/tasks/${task.id}`, { state: { task } })}
+                    className="px-2 py-0.5 rounded bg-white border border-amber-300 hover:border-amber-500 font-semibold text-amber-900 transition-colors"
+                  >
+                    #{task.taskNumber} ({task.monthYear || 'N/A'})
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between flex-wrap gap-2 text-[10.5px] opacity-80 pt-0.5">
+            <span className="inline-flex items-center gap-1">
+              {permissionState === 'granted' && notificationPlatform !== 'in_app_only' ? (
+                <>
+                  <Bell className="w-3 h-3" aria-hidden="true" />
+                  <span>
+                    System alerts enabled (
+                    {notificationPlatform === 'android_webview' ? 'Android' : 'Browser'}).
+                  </span>
+                </>
+              ) : (
+                <>
+                  <BellOff className="w-3 h-3" aria-hidden="true" />
+                  <span>
+                    {permissionState === 'denied'
+                      ? 'System alerts blocked — showing in-app reminders.'
+                      : notificationPlatform === 'in_app_only'
+                        ? 'System notifications unavailable — showing in-app reminders.'
+                        : 'Reminders show in-app until system alerts are enabled.'}
+                  </span>
+                </>
+              )}
+            </span>
+            <span>Urgent Day-5+ alerts repeat every 30 min while the app is open.</span>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};

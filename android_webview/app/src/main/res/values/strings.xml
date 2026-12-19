@@ -23,4 +23,6 @@
     <string name="cd_close_popup">Close sign-in window</string>
     <string name="cd_app_logo">Accomplishment Plan DB logo</string>
     <string name="cd_error_icon">Connection error icon</string>
+    <string name="notification_channel_name">Advance Settlement Reminders</string>
+    <string name="notification_channel_description">Daily and urgent reminders for Advance Done and Payment Approval Ready tasks.</string>
 </resources>
