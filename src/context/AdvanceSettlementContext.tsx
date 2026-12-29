@@ -26,6 +26,7 @@ import {
   MonthlyNotificationHistoryMap,
   ReminderDispatchMap,
   StoredSettlementNotification,
+  clearNotificationHistoryForMonth,
   collectTrackedLocalTaskIds,
   createTabInstanceId,
   filterNotificationsForDhakaMonth,
@@ -75,10 +76,12 @@ interface AdvanceSettlementContextValue {
   legacyMissingDateTasks: EvaluatedSettlementTask[];
   activeToasts: ActiveSettlementAlert[];
   monthNotifications: ActiveSettlementAlert[];
+  currentMonthHistoryCount: number;
   dismissToast: (alertId: string) => void;
   dismissAllToasts: () => void;
   dismissNotification: (alertId: string) => void;
   dismissAllNotifications: () => void;
+  clearMonthHistory: (monthKey?: string) => { clearedCount: number; clearedTaskIds: string[] };
   permissionState: NotificationPermissionState;
   notificationPlatform: NotificationPlatform;
   shouldShowEnablePrompt: boolean;
@@ -100,10 +103,12 @@ const DEFAULT_CONTEXT_VALUE: AdvanceSettlementContextValue = {
   legacyMissingDateTasks: [],
   activeToasts: [],
   monthNotifications: [],
+  currentMonthHistoryCount: 0,
   dismissToast: () => {},
   dismissAllToasts: () => {},
   dismissNotification: () => {},
   dismissAllNotifications: () => {},
+  clearMonthHistory: () => ({ clearedCount: 0, clearedTaskIds: [] }),
   permissionState: 'unsupported',
   notificationPlatform: 'in_app_only',
   shouldShowEnablePrompt: false,
@@ -583,6 +588,18 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
           } else if (msg.type === 'notifications_dismissed_all' && msg.monthKey) {
             setActiveToasts((prev) => prev.filter((a) => a.generatedMonthKey !== msg.monthKey));
             syncHistoryFromStorage();
+          } else if (msg.type === 'history_cleared' && msg.monthKey) {
+            setActiveToasts((prev) => prev.filter((a) => a.generatedMonthKey !== msg.monthKey));
+            if (Array.isArray(msg.taskIds)) {
+              for (const taskId of msg.taskIds) {
+                dismissSystemNotification(taskId);
+              }
+            }
+            if (msg.monthKey === currentMonthKeyRef.current) {
+              dismissAllSystemNotifications();
+            }
+            // Refresh history only; dispatchMap stays untouched so reminders continue normally
+            syncHistoryFromStorage();
           }
         };
       } catch {
@@ -753,6 +770,52 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
     }
   }, [activeUid]);
 
+  const clearMonthHistory = useCallback(
+    (monthKey?: string): { clearedCount: number; clearedTaskIds: string[] } => {
+      if (!activeUid) return { clearedCount: 0, clearedTaskIds: [] };
+      const targetMonthKey = monthKey || currentMonthKeyRef.current;
+
+      const { clearedCount, clearedAlertIds, clearedTaskIds, history: nextHistory } =
+        clearNotificationHistoryForMonth({
+          uid: activeUid,
+          monthKey: targetMonthKey,
+          storage: getSafeLocalStorage(),
+          memoryHistoryFallback: memoryHistoryFallbackRef.current,
+        });
+
+      const activeMonthKey = currentMonthKeyRef.current;
+      const activeItems = filterNotificationsForDhakaMonth(
+        nextHistory[activeMonthKey] || [],
+        activeMonthKey
+      );
+      setNotificationHistory(activeItems.length > 0 ? { [activeMonthKey]: activeItems } : {});
+      setActiveToasts((prev) => prev.filter((item) => item.generatedMonthKey !== targetMonthKey));
+
+      // Cancel matching browser/Android native notifications without touching dispatchMap or tasks
+      for (const taskId of clearedTaskIds) {
+        dismissSystemNotification(taskId);
+      }
+      if (targetMonthKey === activeMonthKey) {
+        dismissAllSystemNotifications();
+      }
+
+      try {
+        broadcastChannelRef.current?.postMessage({
+          type: 'history_cleared',
+          monthKey: targetMonthKey,
+          alertIds: clearedAlertIds,
+          taskIds: clearedTaskIds,
+          tabId: tabIdRef.current,
+        });
+      } catch {
+        // Ignore BroadcastChannel errors
+      }
+
+      return { clearedCount, clearedTaskIds };
+    },
+    [activeUid]
+  );
+
   const enableSystemNotifications = useCallback(async (): Promise<NotificationPermissionState> => {
     const result = await requestSystemNotificationPermission();
     setPermissionState(result);
@@ -770,6 +833,12 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
     }
     setPromptDismissed(true);
   }, [activeUid]);
+
+  const currentMonthHistoryCount = useMemo<number>(() => {
+    if (!activeUid) return 0;
+    const bucket = notificationHistory[currentMonthKey] || [];
+    return filterNotificationsForDhakaMonth(bucket, currentMonthKey).length;
+  }, [activeUid, notificationHistory, currentMonthKey]);
 
   const monthNotifications = useMemo<ActiveSettlementAlert[]>(() => {
     if (!activeUid) return [];
@@ -836,10 +905,12 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
       legacyMissingDateTasks,
       activeToasts,
       monthNotifications,
+      currentMonthHistoryCount,
       dismissToast: dismissNotification,
       dismissAllToasts: dismissAllNotifications,
       dismissNotification,
       dismissAllNotifications,
+      clearMonthHistory,
       permissionState,
       notificationPlatform,
       shouldShowEnablePrompt,
@@ -858,8 +929,10 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
       legacyMissingDateTasks,
       activeToasts,
       monthNotifications,
+      currentMonthHistoryCount,
       dismissNotification,
       dismissAllNotifications,
+      clearMonthHistory,
       permissionState,
       notificationPlatform,
       shouldShowEnablePrompt,

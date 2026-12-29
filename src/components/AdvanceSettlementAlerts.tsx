@@ -1,13 +1,15 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   Bell,
   BellOff,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
   Info,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useAdvanceSettlement } from '../context/AdvanceSettlementContext';
@@ -176,8 +178,10 @@ export const AdvanceSettlementSummaryBanner: React.FC = () => {
     overdueTasks,
     legacyMissingDateTasks,
     monthNotifications,
+    currentMonthHistoryCount,
     dismissNotification,
     dismissAllNotifications,
+    clearMonthHistory,
     permissionState,
     notificationPlatform,
     shouldShowEnablePrompt,
@@ -185,13 +189,64 @@ export const AdvanceSettlementSummaryBanner: React.FC = () => {
     dismissPermissionPrompt,
   } = useAdvanceSettlement();
   const [expanded, setExpanded] = useState(false);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [isClearingHistory, setIsClearingHistory] = useState(false);
+  const [clearSuccessMessage, setClearSuccessMessage] = useState<string | null>(null);
+  const successTimerRef = useRef<number | null>(null);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    return () => {
+      if (successTimerRef.current !== null) {
+        window.clearTimeout(successTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    // Reset dialog and feedback cleanly if the active Asia/Dhaka month rolls over
+    setConfirmClearOpen(false);
+    setClearSuccessMessage(null);
+  }, [currentMonthKey]);
+
+  useEffect(() => {
+    if (!confirmClearOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !isClearingHistory) {
+        setConfirmClearOpen(false);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [confirmClearOpen, isClearingHistory]);
+
+  const handleConfirmClearHistory = () => {
+    if (isClearingHistory) return;
+    setIsClearingHistory(true);
+    try {
+      clearMonthHistory(currentMonthKey);
+      setConfirmClearOpen(false);
+      setClearSuccessMessage(`Notification history for ${currentMonthLabel} has been cleared.`);
+      if (successTimerRef.current !== null) {
+        window.clearTimeout(successTimerRef.current);
+      }
+      successTimerRef.current = window.setTimeout(() => {
+        setClearSuccessMessage(null);
+        successTimerRef.current = null;
+      }, 4000);
+    } finally {
+      setIsClearingHistory(false);
+    }
+  };
 
   if (!isEnabled) return null;
   if (
     activeCountdownTasks.length === 0 &&
     legacyMissingDateTasks.length === 0 &&
-    monthNotifications.length === 0
+    monthNotifications.length === 0 &&
+    currentMonthHistoryCount === 0 &&
+    !clearSuccessMessage &&
+    !confirmClearOpen
   ) {
     return null;
   }
@@ -321,22 +376,49 @@ export const AdvanceSettlementSummaryBanner: React.FC = () => {
             data-month-key={currentMonthKey}
             className="rounded-lg border border-black/10 bg-white/80 p-2 space-y-1.5"
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between flex-wrap gap-2">
               <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-gray-800">
                 <Bell className="w-3.5 h-3.5 text-app-primary" aria-hidden="true" />
                 <span>Notifications • {currentMonthLabel}</span>
               </div>
-              {monthNotifications.length > 0 && (
-                <button
-                  type="button"
-                  data-testid="advance-dismiss-all-notifications-btn"
-                  onClick={dismissAllNotifications}
-                  className="text-[10.5px] font-semibold text-gray-700 hover:text-red-700 hover:bg-red-50 px-2 py-0.5 rounded border border-gray-300 transition-colors"
-                >
-                  Dismiss all ({monthNotifications.length})
-                </button>
-              )}
+              <div className="flex items-center flex-wrap gap-1.5">
+                {monthNotifications.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="advance-dismiss-all-notifications-btn"
+                    onClick={dismissAllNotifications}
+                    className="text-[10.5px] font-semibold text-gray-700 hover:text-gray-900 hover:bg-gray-100 px-2 py-0.5 rounded border border-gray-300 transition-colors"
+                  >
+                    Dismiss all ({monthNotifications.length})
+                  </button>
+                )}
+                {currentMonthHistoryCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="advance-clear-history-btn"
+                    disabled={isClearingHistory}
+                    onClick={() => setConfirmClearOpen(true)}
+                    aria-label={`Clear notification history for ${currentMonthLabel}`}
+                    className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-red-700 bg-white hover:bg-red-50 disabled:opacity-50 disabled:cursor-not-allowed px-2 py-0.5 rounded border border-red-300 transition-colors"
+                  >
+                    <Trash2 className="w-3 h-3" aria-hidden="true" />
+                    <span>Clear History</span>
+                  </button>
+                )}
+              </div>
             </div>
+
+            {clearSuccessMessage && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="advance-clear-history-success"
+                className="flex items-center gap-1.5 rounded-md border border-green-200 bg-green-50 px-2 py-1 text-[11px] font-medium text-green-800"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0 text-green-600" aria-hidden="true" />
+                <span>{clearSuccessMessage}</span>
+              </div>
+            )}
 
             {monthNotifications.length === 0 ? (
               <p className="text-[11px] text-gray-500">
@@ -491,6 +573,65 @@ export const AdvanceSettlementSummaryBanner: React.FC = () => {
               )}
             </span>
             <span>Urgent Day-5+ alerts repeat every 30 min while the app is open.</span>
+          </div>
+        </div>
+      )}
+
+      {confirmClearOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="clear-advance-history-title"
+          aria-describedby="clear-advance-history-message"
+          data-testid="advance-clear-history-dialog"
+          onClick={() => {
+            if (!isClearingHistory) setConfirmClearOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-xl max-w-sm w-full p-5 shadow-2xl border border-gray-100"
+          >
+            <div className="flex items-center space-x-3 text-red-600 mb-3">
+              <div className="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center flex-shrink-0">
+                <AlertTriangle className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <h3
+                id="clear-advance-history-title"
+                className="text-base font-semibold text-gray-900"
+              >
+                Clear Notification History?
+              </h3>
+            </div>
+
+            <p
+              id="clear-advance-history-message"
+              className="text-sm text-gray-600 mb-5 leading-relaxed"
+            >
+              Are you sure you want to clear all Advance Settlement Tracker notification history for {currentMonthLabel}? This action cannot be undone.
+            </p>
+
+            <div className="flex items-center justify-end space-x-2.5">
+              <button
+                type="button"
+                data-testid="advance-clear-history-cancel-btn"
+                disabled={isClearingHistory}
+                onClick={() => setConfirmClearOpen(false)}
+                className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 disabled:opacity-50 rounded-lg transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="advance-clear-history-confirm-btn"
+                disabled={isClearingHistory}
+                onClick={handleConfirmClearHistory}
+                className="px-4 py-2 text-sm font-medium text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-sm transition-colors"
+              >
+                {isClearingHistory ? 'Clearing...' : 'Clear History'}
+              </button>
+            </div>
           </div>
         </div>
       )}

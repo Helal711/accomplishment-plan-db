@@ -20,6 +20,7 @@ const {
   parseAdvanceDoneTimestampMillis,
 } = require('./.tmp_adv_test/advanceSettlement.js');
 const {
+  clearNotificationHistoryForMonth,
   collectTrackedLocalTaskIds,
   evaluateReminderDue,
   filterNotificationsForDhakaMonth,
@@ -484,4 +485,119 @@ test('Test 12. Existing notification timing, multi-tab dedup, Electron Desktop i
   const ctxCode = fs.readFileSync('src/context/AdvanceSettlementContext.tsx', 'utf8');
   assert.match(ctxCode, /const isEnabled = !isDesktopApp\(\);/);
   assert.match(ctxCode, /const activeUid = isEnabled \? currentUser\?\.uid \|\| null : null;/);
+});
+
+test('Manual Clear History (Tests 1-10): clears only target month, keeps other months/users/dispatch records intact, continues future reminders, syncs cross-tab, cancels Android native', () => {
+  const storage = createMemoryStorage();
+  const uidA = 'user-clear-a';
+  const uidB = 'user-clear-b';
+  const start = dhakaTimeMs(2026, 12, 19, 9, 0, 0);
+
+  const decMs = dhakaTimeMs(2026, 12, 23, 10, 0, 0);
+  const janMs = dhakaTimeMs(2027, 1, 5, 10, 0, 0);
+  const febMs = dhakaTimeMs(2027, 2, 2, 10, 0, 0);
+
+  // Seed active dispatch record in Jan-2027 (Day-18 overdue)
+  const evJan = evaluateAdvanceSettlement({ status: 'Approval in Audit', advanceDoneAt: start }, janMs);
+  assert.equal(evJan.isOverdue, true);
+  const janClaim = tryClaimReminderDispatch({
+    uid: uidA,
+    taskId: 'open-task-1',
+    evaluation: evJan,
+    nowMs: janMs,
+    tabId: 'tab-1',
+    storage,
+  });
+  assert.equal(janClaim?.kind, 'overdue');
+
+  // Seed Dec-2026, Jan-2027 (1 active + 1 already dismissed), and Feb-2027 history for User A
+  const decItem = makeHistoryItem({ taskId: 'open-task-1', dayCount: 5, kind: 'urgent', triggeredAtMs: decMs });
+  const janActive = makeHistoryItem({ taskId: 'open-task-1', dayCount: 18, kind: 'overdue', triggeredAtMs: janMs, cycleKey: janClaim.cycleKey });
+  const janDismissed = {
+    ...makeHistoryItem({ taskId: 'open-task-2', taskNumber: 2, dayCount: 18, kind: 'overdue', triggeredAtMs: janMs + 1_000 }),
+    dismissed: true,
+    dismissedAtMs: janMs + 2_000,
+  };
+  const febItem = makeHistoryItem({ taskId: 'open-task-1', dayCount: 46, kind: 'overdue', triggeredAtMs: febMs });
+
+  const memHistoryA = {};
+  saveNotificationsToHistory(uidA, [decItem, janActive, janDismissed, febItem], storage, memHistoryA);
+
+  // Seed Jan-2027 history for User B
+  saveNotificationsToHistory(
+    uidB,
+    [makeHistoryItem({ taskId: 'open-task-1', taskNumber: 5, dayCount: 18, kind: 'overdue', triggeredAtMs: janMs })],
+    storage
+  );
+
+  // Clear ONLY Jan-2027 history for User A
+  const result = clearNotificationHistoryForMonth({
+    uid: uidA,
+    monthKey: '2027-01',
+    storage,
+    memoryHistoryFallback: memHistoryA,
+  });
+
+  // 1. All Jan-2027 entries (active + dismissed) are permanently removed
+  assert.equal(result.clearedCount, 2);
+  assert.deepEqual(new Set(result.clearedTaskIds), new Set(['open-task-1', 'open-task-2']));
+  assert.equal(loadNotificationsForDhakaMonth(uidA, '2027-01', storage).length, 0);
+  assert.equal(memHistoryA['2027-01'], undefined);
+
+  // 2. Dec-2026 and Feb-2027 remain completely unchanged
+  assert.equal(loadNotificationsForDhakaMonth(uidA, '2026-12', storage).length, 1);
+  assert.equal(loadNotificationsForDhakaMonth(uidA, '2027-02', storage).length, 1);
+
+  // 4. Dispatch record for unfinished task remains completely intact after manual Clear History
+  const dispatchAfterClear = loadDispatchMap(uidA, storage);
+  assert.ok(dispatchAfterClear['open-task-1'], 'Dispatch record must remain intact after Clear History');
+  assert.equal(dispatchAfterClear['open-task-1'].lastUrgentSentAtMs, janMs);
+
+  // 5. Reload simulation: cleared Jan-2027 history does not reappear
+  assert.equal(loadAllNotificationHistory(uidA, storage)['2027-01'], undefined);
+
+  // 3. Immediately (5 min later) does not spam duplicate; 30 min later next scheduled urgent reminder fires & records normally
+  assert.equal(
+    tryClaimReminderDispatch({
+      uid: uidA,
+      taskId: 'open-task-1',
+      evaluation: evJan,
+      nowMs: janMs + 5 * 60 * 1000,
+      tabId: 'tab-2',
+      storage,
+    }),
+    null
+  );
+  const nextClaim = tryClaimReminderDispatch({
+    uid: uidA,
+    taskId: 'open-task-1',
+    evaluation: evJan,
+    nowMs: janMs + ADVANCE_URGENT_REPEAT_INTERVAL_MS,
+    tabId: 'tab-2',
+    storage,
+  });
+  assert.equal(nextClaim?.kind, 'overdue');
+  saveNotificationsToHistory(
+    uidA,
+    [makeHistoryItem({ taskId: 'open-task-1', dayCount: 18, kind: 'overdue', triggeredAtMs: janMs + ADVANCE_URGENT_REPEAT_INTERVAL_MS, cycleKey: nextClaim.cycleKey })],
+    storage,
+    memHistoryA
+  );
+  assert.equal(loadNotificationsForDhakaMonth(uidA, '2027-01', storage).length, 1);
+
+  // 7. User B's Jan-2027 history is completely unaffected
+  assert.equal(loadNotificationsForDhakaMonth(uidB, '2027-01', storage).length, 1);
+
+  // 6, 8, 9, 10. Verify cross-tab history_cleared sync, confirmation copy, Android cancel calls, Done cleanup & Electron isolation
+  const ctxCode = fs.readFileSync('src/context/AdvanceSettlementContext.tsx', 'utf8');
+  assert.match(ctxCode, /type: 'history_cleared'/);
+  assert.match(ctxCode, /msg\.type === 'history_cleared'/);
+  assert.match(ctxCode, /dismissAllSystemNotifications\(\)/);
+  assert.match(ctxCode, /type: 'tasks_cleaned_up'/);
+  assert.match(ctxCode, /const isEnabled = !isDesktopApp\(\);/);
+
+  const uiCode = fs.readFileSync('src/components/AdvanceSettlementAlerts.tsx', 'utf8');
+  assert.match(uiCode, /Clear Notification History\?/);
+  assert.match(uiCode, /Are you sure you want to clear all Advance Settlement Tracker notification history for \{currentMonthLabel\}\? This action cannot be undone\./);
+  assert.match(uiCode, /disabled=\{isClearingHistory\}/);
 });

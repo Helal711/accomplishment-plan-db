@@ -365,6 +365,84 @@ export function saveNotificationsToHistory(
 }
 
 /**
+ * Permanently deletes all notification history entries belonging to a single
+ * Asia/Dhaka calendar month (`YYYY-MM`) for one user (`uid`).
+ *
+ * Strictly preserves:
+ * - Other months' notification history buckets (e.g. Dec-2026 / Feb-2027 when clearing Jan-2027)
+ * - Other users' notification data (`ownerUid` isolation)
+ * - All active reminder scheduling / dispatch records (`dispatchMap`), so unfinished tasks
+ *   continue receiving reminders on their existing Day-N schedule.
+ */
+export function clearNotificationHistoryForMonth(params: {
+  uid: string;
+  monthKey: string;
+  storage: StorageLike | null;
+  memoryHistoryFallback?: MonthlyNotificationHistoryMap;
+}): {
+  clearedCount: number;
+  clearedAlertIds: string[];
+  clearedTaskIds: string[];
+  history: MonthlyNotificationHistoryMap;
+} {
+  const { uid, monthKey, storage, memoryHistoryFallback } = params;
+  const currentHistory = storage
+    ? loadAllNotificationHistory(uid, storage)
+    : { ...(memoryHistoryFallback || {}) };
+
+  if (!uid || !/^\d{4}-\d{2}$/.test(monthKey)) {
+    return {
+      clearedCount: 0,
+      clearedAlertIds: [],
+      clearedTaskIds: [],
+      history: currentHistory,
+    };
+  }
+
+  const targetBucket = currentHistory[monthKey] || [];
+  const clearedAlertIds: string[] = [];
+  const clearedTaskIdSet = new Set<string>();
+  const keptInTargetBucket: StoredSettlementNotification[] = [];
+
+  for (const item of targetBucket) {
+    if (
+      item.generatedMonthKey === monthKey &&
+      isTimestampInDhakaMonth(item.triggeredAtMs, monthKey)
+    ) {
+      clearedAlertIds.push(item.alertId);
+      if (item.taskId) clearedTaskIdSet.add(item.taskId);
+    } else {
+      keptInTargetBucket.push(item);
+    }
+  }
+
+  const nextHistory: MonthlyNotificationHistoryMap = {};
+  for (const [key, list] of Object.entries(currentHistory)) {
+    if (key === monthKey) {
+      if (keptInTargetBucket.length > 0) {
+        nextHistory[key] = keptInTargetBucket;
+      }
+    } else if (Array.isArray(list) && list.length > 0) {
+      nextHistory[key] = list;
+    }
+  }
+
+  if (storage) {
+    saveAllNotificationHistory(uid, nextHistory, storage);
+  }
+  if (memoryHistoryFallback) {
+    replaceObjectContents(memoryHistoryFallback, nextHistory);
+  }
+
+  return {
+    clearedCount: clearedAlertIds.length,
+    clearedAlertIds,
+    clearedTaskIds: Array.from(clearedTaskIdSet),
+    history: nextHistory,
+  };
+}
+
+/**
  * Permanently removes all notification history entries (across every month bucket)
  * and dispatch/deduplication records for the specified `taskIds` for a single user (`uid`).
  *
