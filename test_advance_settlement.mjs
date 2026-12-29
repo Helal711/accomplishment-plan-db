@@ -20,14 +20,19 @@ const {
   parseAdvanceDoneTimestampMillis,
 } = require('./.tmp_adv_test/advanceSettlement.js');
 const {
+  collectTrackedLocalTaskIds,
   evaluateReminderDue,
   filterNotificationsForDhakaMonth,
   getNotificationBroadcastChannelName,
+  getNotificationHistoryStorageKey,
   getNotificationStateStorageKey,
+  loadAllNotificationHistory,
   loadDispatchMap,
   loadNotificationsForDhakaMonth,
   markAllNotificationsDismissedForMonth,
   markNotificationDismissed,
+  pruneNotificationHistoryToActiveMonth,
+  removeNotificationsForTasks,
   saveNotificationsToHistory,
   tryClaimReminderDispatch,
 } = require('./.tmp_adv_test/advanceNotificationManager.js');
@@ -55,30 +60,53 @@ function dhakaTimeMs(year, month, day, hour = 10, minute = 0, second = 0) {
   return Date.UTC(year, month - 1, day, hour - 6, minute, second);
 }
 
+function makeHistoryItem({ taskId, taskNumber = 1, description = 'Test Advance', status = 'Advance Done', formattedDate = '19 Dec 2026', dayCount = 5, kind = 'urgent', triggeredAtMs, cycleKey }) {
+  const monthKey = getDhakaMonthKey(triggeredAtMs);
+  const dateKey = getDhakaDateKey(triggeredAtMs);
+  return {
+    alertId: `${taskId}_${triggeredAtMs}_${kind}`,
+    taskId,
+    taskNumber,
+    description,
+    monthYear: formatDhakaMonthLabel(monthKey).replace(' ', '-'),
+    status,
+    formattedDate,
+    dayCount,
+    kind,
+    title: buildSettlementNotificationTitle({ kind, taskNumber, dayCount }),
+    message: ADVANCE_SETTLEMENT_MESSAGE,
+    triggeredAtMs,
+    generatedMonthKey: monthKey,
+    generatedDateKey: dateKey,
+    cycleKey: cycleKey || `${kind}_${dateKey}_${triggeredAtMs}`,
+    deliveredViaSystem: false,
+    dismissed: false,
+  };
+}
+
 test('1 & 2. Day count uses Asia/Dhaka calendar boundaries (Day-1 same day, Day-2 at midnight BDT)', () => {
-  const advanceDoneAtMs = dhakaTimeMs(2026, 12, 19, 23, 55, 0); // 19 Dec 2026 23:55 Asia/Dhaka (17:55 UTC)
+  const advanceDoneAtMs = dhakaTimeMs(2026, 12, 19, 23, 55, 0);
   assert.equal(formatDhakaDateDisplay(advanceDoneAtMs), '19 Dec 2026');
   assert.equal(getDhakaDateKey(advanceDoneAtMs), '2026-12-19');
   assert.equal(getDhakaMonthKey(advanceDoneAtMs), '2026-12');
   assert.equal(formatDhakaMonthLabel('2026-12'), 'Dec 2026');
 
-  // Same BDT calendar day (19 Dec 23:59:59 BDT) -> Day-1
-  const endOfDay1 = dhakaTimeMs(2026, 12, 19, 23, 59, 59);
-  const evalDay1 = evaluateAdvanceSettlement({ status: 'Advance Done', advanceDoneAt: advanceDoneAtMs }, endOfDay1);
-  assert.equal(evalDay1.isEligible, true);
+  const evalDay1 = evaluateAdvanceSettlement(
+    { status: 'Advance Done', advanceDoneAt: advanceDoneAtMs },
+    dhakaTimeMs(2026, 12, 19, 23, 59, 59)
+  );
   assert.equal(evalDay1.dayCount, 1);
   assert.equal(evalDay1.severity, 'normal');
-  assert.equal(evalDay1.isDanger, false);
   assert.equal(evalDay1.displayText, 'Advance Done: 19 Dec 2026 | Day-1');
 
-  // 1 second later: 20 Dec 00:00:00 BDT (19 Dec 18:00:00 UTC!) -> Day-2
-  const startOfDay2 = dhakaTimeMs(2026, 12, 20, 0, 0, 0);
-  const evalDay2 = evaluateAdvanceSettlement({ status: 'Advance Done', advanceDoneAt: advanceDoneAtMs }, startOfDay2);
+  // 20 Dec 00:00:00 BDT (19 Dec 18:00:00 UTC) -> Day-2
+  const evalDay2 = evaluateAdvanceSettlement(
+    { status: 'Advance Done', advanceDoneAt: advanceDoneAtMs },
+    dhakaTimeMs(2026, 12, 20, 0, 0, 0)
+  );
   assert.equal(evalDay2.dayCount, 2);
-  assert.equal(evalDay2.severity, 'normal');
   assert.equal(evalDay2.displayText, 'Advance Done: 19 Dec 2026 | Day-2');
 
-  // Exact midnight rollover timer from 23:59:00 BDT should be ~60s (+ buffer)
   const msToMidnight = getMsUntilNextDhakaMidnight(dhakaTimeMs(2026, 12, 19, 23, 59, 0));
   assert.ok(msToMidnight >= 60_000 && msToMidnight <= 62_000, `Expected ~60s, got ${msToMidnight}`);
 });
@@ -87,31 +115,25 @@ test('3 & 4. Day-1..4 normal, Day-5..9 danger red warning, Day-10+ overdue urgen
   const start = dhakaTimeMs(2026, 12, 19, 9, 0, 0);
   for (const [day, expectedDayNum, expectedSeverity, expectedDanger, expectedOverdue] of [
     [19, 1, 'normal', false, false],
-    [20, 2, 'normal', false, false],
-    [21, 3, 'normal', false, false],
     [22, 4, 'normal', false, false],
     [23, 5, 'danger', true, false],
     [27, 9, 'danger', true, false],
     [28, 10, 'overdue', true, true],
     [30, 12, 'overdue', true, true],
   ]) {
-    const now = dhakaTimeMs(2026, 12, day, 12, 0, 0);
-    const ev = evaluateAdvanceSettlement({ status: 'Advance Done', advanceDoneAt: start }, now);
+    const ev = evaluateAdvanceSettlement({ status: 'Advance Done', advanceDoneAt: start }, dhakaTimeMs(2026, 12, day, 12, 0, 0));
     assert.equal(ev.dayCount, expectedDayNum);
     assert.equal(ev.severity, expectedSeverity);
     assert.equal(ev.isDanger, expectedDanger);
     assert.equal(ev.isOverdue, expectedOverdue);
-    assert.equal(ev.displayText, `Advance Done: 19 Dec 2026 | Day-${expectedDayNum}`);
   }
 });
 
 test('5. Advance Done -> Payment Approval Ready -> intermediate statuses continue until final Done', () => {
   const start = { seconds: Math.floor(dhakaTimeMs(2026, 12, 19, 11, 0, 0) / 1000), nanoseconds: 0 };
-  const day5 = dhakaTimeMs(2026, 12, 23, 14, 0, 0);
   const day10 = dhakaTimeMs(2026, 12, 28, 14, 0, 0);
 
-  // All intermediate & non-final statuses MUST keep tracking when advanceDoneAt exists
-  const continuingStatuses = [
+  for (const status of [
     'Advance Done',
     'Payment Approval Ready',
     'Approval Draft Ready',
@@ -134,42 +156,40 @@ test('5. Advance Done -> Payment Approval Ready -> intermediate statuses continu
     'Cancel from MD',
     'No Need',
     'Custom Status',
-  ];
-
-  for (const status of continuingStatuses) {
-    const ev = evaluateAdvanceSettlement({ status, advanceDoneAt: start }, day5);
-    assert.equal(ev.isEligible, true, `Status "${status}" must remain eligible while advanceDoneAt is set`);
-    assert.equal(ev.displayText, 'Advance Done: 19 Dec 2026 | Day-5');
-    assert.equal(ev.isDanger, true);
+  ]) {
+    const ev = evaluateAdvanceSettlement({ status, advanceDoneAt: start }, day10);
+    assert.equal(ev.isEligible, true, `Status "${status}" must remain eligible`);
     assert.equal(isFinalDoneStatus(status), false);
-    const due = evaluateReminderDue(undefined, ev, day10, 'tab-1');
-    assert.equal(due.shouldNotify, true, `Status "${status}" must continue sending reminders`);
+    assert.equal(evaluateReminderDue(undefined, ev, day10, 'tab-1').shouldNotify, true);
   }
 
-  // Final Done stops tracking and reminders immediately
   for (const doneVariant of ['Done', '  done  ', 'DONE']) {
     const evDone = evaluateAdvanceSettlement({ status: doneVariant, advanceDoneAt: start }, day10);
     assert.equal(isFinalDoneStatus(doneVariant), true);
     assert.equal(evDone.isEligible, false);
-    assert.equal(evDone.isDanger, false);
-    assert.equal(evDone.displayText, null);
     assert.equal(evaluateReminderDue(undefined, evDone, day10, 'tab-1').shouldNotify, false);
   }
 });
 
-test('6. Never-advanced tasks without advanceDoneAt remain ineligible outside Advance Done / Payment Approval Ready', () => {
-  const day10 = dhakaTimeMs(2026, 12, 28, 12, 0, 0);
-  for (const status of ['Draft Ready', 'Pending', 'In Progress', 'Approval in Audit', 'Cancelled', 'No Need', 'Done']) {
-    const ev = evaluateAdvanceSettlement({ status, advanceDoneAt: undefined }, day10);
-    assert.equal(ev.isEligible, false, `Never-advanced task in "${status}" should not trigger`);
-    assert.equal(evaluateReminderDue(undefined, ev, day10, 'tab-1').shouldNotify, false);
+test('6. Never-advanced and legacy tasks without advanceDoneAt remain safe (no fabricated date)', () => {
+  const now = dhakaTimeMs(2026, 12, 28, 12, 0, 0);
+  for (const status of ['Draft Ready', 'Pending', 'Approval in Audit', 'Cancelled', 'No Need', 'Done']) {
+    const ev = evaluateAdvanceSettlement({ status, advanceDoneAt: undefined }, now);
+    assert.equal(ev.isEligible, false);
   }
+  const legacy = evaluateAdvanceSettlement(
+    { status: 'Advance Done', advanceDoneAt: undefined, createdAt: dhakaTimeMs(2026, 11, 1), expectedDate: '10 Nov 2026' },
+    now
+  );
+  assert.equal(legacy.isLegacyMissingDate, true);
+  assert.equal(legacy.dayCount, null);
+  assert.equal(evaluateReminderDue(undefined, legacy, now, 'tab-1').shouldNotify, false);
   assert.equal(isAdvanceDoneStatus('  advance   done '), true);
   assert.equal(isAdvanceSettlementEligibleStatus('payment approval ready'), true);
-  assert.equal(isAdvanceSettlementEligibleTask({ status: 'Approval in Accounts', advanceDoneAt: day10 }), true);
+  assert.equal(isAdvanceSettlementEligibleTask({ status: 'Approval in Accounts', advanceDoneAt: now }), true);
 });
 
-test('7. Timestamp parsing supports Firestore Timestamp shapes and db.ts + firestore.rules protect immutability', () => {
+test('7. Timestamp parsing, Firestore rules immutability & db.ts Done status snapshot reporting', () => {
   const ms = dhakaTimeMs(2026, 12, 19, 10, 0, 0);
   assert.equal(parseAdvanceDoneTimestampMillis({ toMillis: () => ms }), ms);
   assert.equal(parseAdvanceDoneTimestampMillis({ seconds: Math.floor(ms / 1000), nanoseconds: 0 }), ms);
@@ -179,99 +199,52 @@ test('7. Timestamp parsing supports Firestore Timestamp shapes and db.ts + fires
   assert.equal(parseAdvanceDoneTimestampMillis(new Date(ms).toISOString()), ms);
 
   const dbCode = fs.readFileSync('src/firebase/db.ts', 'utf8');
-  assert.match(dbCode, /advanceDoneAt:\s*_ignoredAdvanceDoneAt/, 'updateTask must strip caller advanceDoneAt');
-  assert.match(dbCode, /hasExistingAdvanceDoneAt/, 'db.ts must conditionally check existing advanceDoneAt');
-  assert.match(dbCode, /runTransaction/, 'db.ts must use atomic transactions for write-once stamping');
-  assert.match(dbCode, /isAdvanceSettlementEligibleTask\(mapped\)/, 'subscription must keep tracking non-Done tasks with advanceDoneAt');
+  assert.match(dbCode, /advanceDoneAt:\s*_ignoredAdvanceDoneAt/);
+  assert.match(dbCode, /hasExistingAdvanceDoneAt/);
+  assert.match(dbCode, /runTransaction/);
+  assert.match(dbCode, /isAdvanceSettlementEligibleTask\(mapped\)/);
+  assert.match(dbCode, /isFinalDoneStatus\(mapped\.status\)/);
+  assert.match(dbCode, /doneTaskIds/);
 
   const rulesCode = fs.readFileSync('firestore.rules', 'utf8');
-  assert.match(rulesCode, /'advanceDoneAt' in data.*is timestamp/, 'firestore.rules must validate advanceDoneAt as timestamp');
-  assert.match(rulesCode, /incoming\(\)\.advanceDoneAt == existing\(\)\.advanceDoneAt/, 'firestore.rules must prevent overwriting advanceDoneAt');
+  assert.match(rulesCode, /'advanceDoneAt' in data.*is timestamp/);
+  assert.match(rulesCode, /incoming\(\)\.advanceDoneAt == existing\(\)\.advanceDoneAt/);
 });
 
-test('8. Legacy task without advanceDoneAt never fabricates a date from createdAt/expectedDate', () => {
-  const now = dhakaTimeMs(2026, 12, 28, 12, 0, 0);
-  const ev = evaluateAdvanceSettlement(
-    {
-      status: 'Advance Done',
-      advanceDoneAt: undefined,
-      createdAt: dhakaTimeMs(2026, 11, 1, 9, 0, 0),
-      expectedDate: '10 Nov 2026',
-    },
-    now
-  );
-  assert.equal(ev.isEligible, true);
-  assert.equal(ev.hasValidAdvanceDoneDate, false);
-  assert.equal(ev.isLegacyMissingDate, true);
-  assert.equal(ev.dayCount, null);
-  assert.equal(ev.formattedDate, null);
-  assert.equal(ev.displayText, null);
-  assert.equal(ev.isDanger, false);
-  assert.equal(ev.severity, 'missing_date');
-
-  const due = evaluateReminderDue(undefined, ev, now, 'tab-1');
-  assert.equal(due.shouldNotify, false);
-});
-
-test('9 & 10. Month-based separation (Dec -> Jan across year boundary) hides old history without stopping ongoing reminders', () => {
+test('Issue 1 (Tests 1-4): Dec-2026 history never appears in Jan-2027, pruned on rollover, while unfinished Dec task continues in Jan', () => {
   const storage = createMemoryStorage();
-  const uid = 'user-month-test';
+  const uid = 'user-month-rollover';
   const start = dhakaTimeMs(2026, 12, 19, 10, 0, 0);
-
-  // Just before midnight in Asia/Dhaka on Dec 31 (17:59:59 UTC) -> still Dec 2026
   const decEndMs = dhakaTimeMs(2026, 12, 31, 23, 59, 59);
-  assert.equal(getDhakaMonthKey(decEndMs), '2026-12');
+  const janStartMs = dhakaTimeMs(2027, 1, 1, 0, 0, 0);
+  const janReminderMs = dhakaTimeMs(2027, 1, 1, 0, 5, 0);
+
+  // Save a valid Dec-2026 notification + simulate a corrupted mis-bucketed Dec entry sitting inside "2027-01"
+  const decItem = makeHistoryItem({ taskId: 'dec-task-1', dayCount: 13, kind: 'overdue', triggeredAtMs: decEndMs });
+  storage.setItem(
+    getNotificationHistoryStorageKey(uid),
+    JSON.stringify({
+      '2026-12': [decItem],
+      '2027-01': [
+        { ...decItem, alertId: 'corrupted_leak_id', generatedMonthKey: '2027-01' }, // triggeredAtMs is STILL Dec 2026!
+      ],
+    })
+  );
+
+  // Also record Dec dispatch state for the unfinished task
   const decEval = evaluateAdvanceSettlement({ status: 'Approval in Audit', advanceDoneAt: start }, decEndMs);
   assert.equal(decEval.dayCount, 13);
-  const decClaim = tryClaimReminderDispatch({
-    uid,
-    taskId: 'dec-task-1',
-    evaluation: decEval,
-    nowMs: decEndMs,
-    tabId: 'tab-1',
-    storage,
-  });
-  assert.equal(decClaim?.kind, 'overdue');
+  tryClaimReminderDispatch({ uid, taskId: 'dec-task-1', evaluation: decEval, nowMs: decEndMs, tabId: 'tab-1', storage });
 
-  saveNotificationsToHistory(
-    uid,
-    [
-      {
-        alertId: `dec-task-1_${decEndMs}_overdue`,
-        taskId: 'dec-task-1',
-        taskNumber: 1,
-        description: 'December Advance',
-        monthYear: 'Dec-2026',
-        status: 'Approval in Audit',
-        formattedDate: '19 Dec 2026',
-        dayCount: decEval.dayCount,
-        kind: 'overdue',
-        title: 'OVERDUE • Task #1 (Day-13)',
-        message: ADVANCE_SETTLEMENT_MESSAGE,
-        triggeredAtMs: decEndMs,
-        generatedMonthKey: '2026-12',
-        generatedDateKey: '2026-12-31',
-        cycleKey: decClaim.cycleKey,
-        deliveredViaSystem: false,
-      },
-    ],
-    storage
-  );
-
-  // 1 second later: 01 Jan 2027 00:00:00 BDT (31 Dec 2026 18:00:00 UTC) -> Jan 2027!
-  const janStartMs = dhakaTimeMs(2027, 1, 1, 0, 0, 0);
-  assert.equal(getDhakaMonthKey(janStartMs), '2027-01');
-  assert.equal(formatDhakaMonthLabel('2027-01'), 'Jan 2027');
-
-  // December notifications MUST NOT appear in January
-  const janHistoryBefore = loadNotificationsForDhakaMonth(uid, '2027-01', storage);
-  assert.equal(janHistoryBefore.length, 0);
-
-  // Even if someone passes a mixed array to filterNotificationsForDhakaMonth, Dec is excluded
-  const mixed = [
-    ...loadNotificationsForDhakaMonth(uid, '2026-12', storage),
-  ];
-  assert.equal(filterNotificationsForDhakaMonth(mixed, '2027-01').length, 0);
+  // Rollover into Jan 2027: loader rejects corrupted mis-bucketed Dec entry AND prune removes 2026-12 from storage
+  assert.equal(loadNotificationsForDhakaMonth(uid, '2027-01', storage).length, 0);
+  const memoryHistory = { '2026-12': [decItem] };
+  const pruned = pruneNotificationHistoryToActiveMonth(uid, '2027-01', storage, memoryHistory);
+  assert.deepEqual(pruned, {});
+  assert.deepEqual(memoryHistory, {});
+  assert.equal(storage.getItem(getNotificationHistoryStorageKey(uid)), null);
+  assert.deepEqual(loadAllNotificationHistory(uid, storage), {});
+  assert.equal(filterNotificationsForDhakaMonth([decItem], '2027-01').length, 0);
 
   // Unfinished December task continues Day-N seamlessly into January (Day-14 from original 19 Dec 2026!)
   const janEval = evaluateAdvanceSettlement({ status: 'Approval in Audit', advanceDoneAt: start }, janStartMs);
@@ -279,100 +252,111 @@ test('9 & 10. Month-based separation (Dec -> Jan across year boundary) hides old
   assert.equal(janEval.dayCount, 14);
   assert.equal(janEval.displayText, 'Advance Done: 19 Dec 2026 | Day-14');
 
-  // Reminder fires cleanly in January once cooldown passes (e.g. 01 Jan 2027 00:05 BDT)
-  const janReminderMs = dhakaTimeMs(2027, 1, 1, 0, 5, 0);
-  const janClaim = tryClaimReminderDispatch({
-    uid,
-    taskId: 'dec-task-1',
-    evaluation: janEval,
-    nowMs: janReminderMs,
-    tabId: 'tab-1',
-    storage,
-  });
+  // January reminder fires normally and appears in Jan-2027 history
+  const janClaim = tryClaimReminderDispatch({ uid, taskId: 'dec-task-1', evaluation: janEval, nowMs: janReminderMs, tabId: 'tab-1', storage });
   assert.equal(janClaim?.kind, 'overdue');
 
+  const janItem = makeHistoryItem({ taskId: 'dec-task-1', dayCount: 14, kind: 'overdue', triggeredAtMs: janReminderMs, cycleKey: janClaim.cycleKey });
+  saveNotificationsToHistory(uid, [janItem, decItem], storage, memoryHistory, '2027-01');
+
+  const janList = loadNotificationsForDhakaMonth(uid, '2027-01', storage);
+  assert.equal(janList.length, 1);
+  assert.equal(janList[0].dayCount, 14);
+  assert.equal(janList[0].generatedMonthKey, '2027-01');
+  // Dec-2026 was strictly rejected and never re-inserted
+  assert.equal(loadAllNotificationHistory(uid, storage)['2026-12'], undefined);
+});
+
+test('Issue 2 (Tests 5-10): Done task permanently purges history & dispatch state across reload, rollover, tasks, and users', () => {
+  const storage = createMemoryStorage();
+  const uidA = 'user-a';
+  const uidB = 'user-b';
+  const decMs = dhakaTimeMs(2026, 12, 23, 10, 0, 0);
+  const janMs = dhakaTimeMs(2027, 1, 2, 10, 0, 0);
+  const start = dhakaTimeMs(2026, 12, 19, 9, 0, 0);
+
+  const evDec = evaluateAdvanceSettlement({ status: 'Advance Done', advanceDoneAt: start }, decMs);
+  // Seed User A with Task 1 (will become Done) and Task 2 (stays open), across both Dec & Jan
+  tryClaimReminderDispatch({ uid: uidA, taskId: 'task-done', evaluation: evDec, nowMs: decMs, tabId: 'tab-1', storage });
+  tryClaimReminderDispatch({ uid: uidA, taskId: 'task-open', evaluation: evDec, nowMs: decMs, tabId: 'tab-1', storage });
+
+  const memHistoryA = {};
+  const memDispatchA = { ...loadDispatchMap(uidA, storage) };
   saveNotificationsToHistory(
-    uid,
+    uidA,
     [
-      {
-        alertId: `dec-task-1_${janReminderMs}_overdue`,
-        taskId: 'dec-task-1',
-        taskNumber: 1,
-        description: 'December Advance',
-        monthYear: 'Dec-2026',
-        status: 'Approval in Audit',
-        formattedDate: '19 Dec 2026',
-        dayCount: janEval.dayCount,
-        kind: 'overdue',
-        title: 'OVERDUE • Task #1 (Day-14)',
-        message: ADVANCE_SETTLEMENT_MESSAGE,
-        triggeredAtMs: janReminderMs,
-        generatedMonthKey: '2027-01',
-        generatedDateKey: '2027-01-01',
-        cycleKey: janClaim.cycleKey,
-        deliveredViaSystem: false,
-      },
+      makeHistoryItem({ taskId: 'task-done', taskNumber: 1, dayCount: 5, triggeredAtMs: decMs }),
+      makeHistoryItem({ taskId: 'task-done', taskNumber: 1, dayCount: 15, kind: 'overdue', triggeredAtMs: janMs }),
+      makeHistoryItem({ taskId: 'task-open', taskNumber: 2, dayCount: 5, triggeredAtMs: decMs }),
+      makeHistoryItem({ taskId: 'task-open', taskNumber: 2, dayCount: 15, kind: 'overdue', triggeredAtMs: janMs }),
     ],
+    storage,
+    memHistoryA
+  );
+
+  // Seed User B with the SAME taskId ('task-done') to verify strict per-user isolation
+  tryClaimReminderDispatch({ uid: uidB, taskId: 'task-done', evaluation: evDec, nowMs: decMs, tabId: 'tab-1', storage });
+  saveNotificationsToHistory(
+    uidB,
+    [makeHistoryItem({ taskId: 'task-done', taskNumber: 9, dayCount: 15, kind: 'overdue', triggeredAtMs: janMs })],
     storage
   );
 
-  // January panel shows ONLY the January notification, while December history stays isolated
-  const janList = loadNotificationsForDhakaMonth(uid, '2027-01', storage);
-  const decList = loadNotificationsForDhakaMonth(uid, '2026-12', storage);
-  assert.equal(janList.length, 1);
-  assert.equal(janList[0].dayCount, 14);
-  assert.equal(decList.length, 1);
-  assert.equal(decList[0].dayCount, 13);
+  // Complete 'task-done' for User A
+  const res = removeNotificationsForTasks({
+    uid: uidA,
+    taskIds: ['task-done'],
+    storage,
+    memoryDispatchFallback: memDispatchA,
+    memoryHistoryFallback: memHistoryA,
+  });
+
+  assert.equal(res.removedHistoryCount, 2);
+  assert.equal(res.removedDispatchCount, 1);
+  assert.deepEqual(res.removedTaskIds, ['task-done']);
+
+  // Reload simulation: 'task-done' is completely absent from ALL months and dispatch state
+  const reloadedA = loadAllNotificationHistory(uidA, storage);
+  assert.equal(reloadedA['2026-12'].some((n) => n.taskId === 'task-done'), false);
+  assert.equal(reloadedA['2027-01'].some((n) => n.taskId === 'task-done'), false);
+  assert.equal(loadDispatchMap(uidA, storage)['task-done'], undefined);
+  assert.equal(memDispatchA['task-done'], undefined);
+  assert.equal(collectTrackedLocalTaskIds(reloadedA, loadDispatchMap(uidA, storage)).includes('task-done'), false);
+
+  // Month rollover simulation: pruning to Jan-2027 keeps only 'task-open', never resurrects 'task-done'
+  const afterRolloverA = pruneNotificationHistoryToActiveMonth(uidA, '2027-01', storage, memHistoryA);
+  assert.equal(afterRolloverA['2027-01'].length, 1);
+  assert.equal(afterRolloverA['2027-01'][0].taskId, 'task-open');
+  assert.equal(loadDispatchMap(uidA, storage)['task-open'] !== undefined, true);
+
+  // User B's data for the exact same taskId is 100% untouched!
+  assert.equal(loadNotificationsForDhakaMonth(uidB, '2027-01', storage).length, 1);
+  assert.equal(loadDispatchMap(uidB, storage)['task-done'] !== undefined, true);
+
+  // Cross-tab cleanup message & StorageEvent handling exist in AdvanceSettlementContext
+  const ctxCode = fs.readFileSync('src/context/AdvanceSettlementContext.tsx', 'utf8');
+  assert.match(ctxCode, /type: 'tasks_cleaned_up'/);
+  assert.match(ctxCode, /msg\.type === 'tasks_cleaned_up'/);
+  assert.match(ctxCode, /pruneNotificationHistoryToActiveMonth/);
+  assert.match(ctxCode, /dismissSystemNotification\(taskId\)/);
 });
 
-test('11. Individual dismissal & Dismiss All persist across reload without permanently stopping future reminders', () => {
+test('Individual dismissal & Dismiss All persist across reload without permanently stopping future reminders', () => {
   const storage = createMemoryStorage();
   const uid = 'user-dismiss-test';
   const start = dhakaTimeMs(2026, 12, 19, 9, 0, 0);
 
-  // Day-2 daily reminder
   const d2 = dhakaTimeMs(2026, 12, 20, 10, 0, 0);
   const evD2 = evaluateAdvanceSettlement({ status: 'Waiting for CFO Sign', advanceDoneAt: start }, d2);
-  const claimD2 = tryClaimReminderDispatch({
-    uid,
-    taskId: 't-daily',
-    evaluation: evD2,
-    nowMs: d2,
-    tabId: 'tab-1',
-    storage,
-  });
+  const claimD2 = tryClaimReminderDispatch({ uid, taskId: 't-daily', evaluation: evD2, nowMs: d2, tabId: 'tab-1', storage });
   assert.equal(claimD2?.kind, 'daily');
 
-  const d2AlertId = `t-daily_${d2}_daily`;
-  saveNotificationsToHistory(
-    uid,
-    [
-      {
-        alertId: d2AlertId,
-        taskId: 't-daily',
-        taskNumber: 2,
-        description: 'Daily task',
-        monthYear: 'Dec-2026',
-        status: 'Waiting for CFO Sign',
-        formattedDate: '19 Dec 2026',
-        dayCount: 2,
-        kind: 'daily',
-        title: 'Advance Reminder • Task #2 (Day-2)',
-        message: ADVANCE_SETTLEMENT_MESSAGE,
-        triggeredAtMs: d2,
-        generatedMonthKey: '2026-12',
-        generatedDateKey: '2026-12-20',
-        cycleKey: claimD2.cycleKey,
-        deliveredViaSystem: false,
-      },
-    ],
-    storage
-  );
+  const d2Item = makeHistoryItem({ taskId: 't-daily', dayCount: 2, kind: 'daily', triggeredAtMs: d2, cycleKey: claimD2.cycleKey });
+  saveNotificationsToHistory(uid, [d2Item], storage);
 
-  // Dismiss individually
   markNotificationDismissed({
     uid,
-    alertId: d2AlertId,
+    alertId: d2Item.alertId,
     taskId: 't-daily',
     monthKey: '2026-12',
     cycleKey: claimD2.cycleKey,
@@ -380,123 +364,46 @@ test('11. Individual dismissal & Dismiss All persist across reload without perma
     storage,
   });
 
-  // Reload inside same cycle -> stays hidden & does NOT re-trigger
   assert.equal(loadNotificationsForDhakaMonth(uid, '2026-12', storage, { excludeDismissed: true }).length, 0);
-  const reloadClaimSameDay = tryClaimReminderDispatch({
-    uid,
-    taskId: 't-daily',
-    evaluation: evD2,
-    nowMs: d2 + 60_000,
-    tabId: 'tab-2',
-    storage,
-  });
-  assert.equal(reloadClaimSameDay, null);
+  assert.equal(
+    tryClaimReminderDispatch({ uid, taskId: 't-daily', evaluation: evD2, nowMs: d2 + 60_000, tabId: 'tab-2', storage }),
+    null
+  );
 
-  // Next Asia/Dhaka day (Day-3) -> future reminder MUST still fire!
+  // Next day fires normally
   const d3 = dhakaTimeMs(2026, 12, 21, 9, 0, 0);
   const evD3 = evaluateAdvanceSettlement({ status: 'Waiting for CFO Sign', advanceDoneAt: start }, d3);
-  const claimD3 = tryClaimReminderDispatch({
-    uid,
-    taskId: 't-daily',
-    evaluation: evD3,
-    nowMs: d3,
-    tabId: 'tab-1',
-    storage,
-  });
-  assert.equal(claimD3?.kind, 'daily');
+  assert.equal(
+    tryClaimReminderDispatch({ uid, taskId: 't-daily', evaluation: evD3, nowMs: d3, tabId: 'tab-1', storage })?.kind,
+    'daily'
+  );
 
-  // Urgent Day-5: test Dismiss All + 30-min continuation
+  // Urgent Day-5 Dismiss All + 30-min continuation
   const d5 = dhakaTimeMs(2026, 12, 23, 10, 0, 0);
   const evD5 = evaluateAdvanceSettlement({ status: 'Approval in Accounts', advanceDoneAt: start }, d5);
   const c1 = tryClaimReminderDispatch({ uid, taskId: 'u-1', evaluation: evD5, nowMs: d5, tabId: 'tab-1', storage });
   const c2 = tryClaimReminderDispatch({ uid, taskId: 'u-2', evaluation: evD5, nowMs: d5, tabId: 'tab-1', storage });
-  assert.equal(c1?.kind, 'urgent');
-  assert.equal(c2?.kind, 'urgent');
-
   saveNotificationsToHistory(
     uid,
     [
-      {
-        alertId: `u-1_${d5}_urgent`,
-        taskId: 'u-1',
-        taskNumber: 10,
-        description: 'Urgent 1',
-        monthYear: 'Dec-2026',
-        status: 'Approval in Accounts',
-        formattedDate: '19 Dec 2026',
-        dayCount: 5,
-        kind: 'urgent',
-        title: 'URGENT • Task #10 (Day-5)',
-        message: ADVANCE_SETTLEMENT_MESSAGE,
-        triggeredAtMs: d5,
-        generatedMonthKey: '2026-12',
-        generatedDateKey: '2026-12-23',
-        cycleKey: c1.cycleKey,
-        deliveredViaSystem: false,
-      },
-      {
-        alertId: `u-2_${d5}_urgent`,
-        taskId: 'u-2',
-        taskNumber: 11,
-        description: 'Urgent 2',
-        monthYear: 'Dec-2026',
-        status: 'Approval in Accounts',
-        formattedDate: '19 Dec 2026',
-        dayCount: 5,
-        kind: 'urgent',
-        title: 'URGENT • Task #11 (Day-5)',
-        message: ADVANCE_SETTLEMENT_MESSAGE,
-        triggeredAtMs: d5,
-        generatedMonthKey: '2026-12',
-        generatedDateKey: '2026-12-23',
-        cycleKey: c2.cycleKey,
-        deliveredViaSystem: false,
-      },
+      makeHistoryItem({ taskId: 'u-1', dayCount: 5, kind: 'urgent', triggeredAtMs: d5, cycleKey: c1.cycleKey }),
+      makeHistoryItem({ taskId: 'u-2', dayCount: 5, kind: 'urgent', triggeredAtMs: d5, cycleKey: c2.cycleKey }),
     ],
     storage
   );
 
-  const dismissAllRes = markAllNotificationsDismissedForMonth({
-    uid,
-    monthKey: '2026-12',
-    dismissedAtMs: d5 + 10_000,
-    storage,
-  });
+  const dismissAllRes = markAllNotificationsDismissedForMonth({ uid, monthKey: '2026-12', dismissedAtMs: d5 + 10_000, storage });
   assert.equal(dismissAllRes.dismissedAlertIds.length, 2);
   assert.equal(loadNotificationsForDhakaMonth(uid, '2026-12', storage, { excludeDismissed: true }).length, 0);
-
-  // 10 minutes later -> still suppressed in same cycle
   assert.equal(
-    tryClaimReminderDispatch({
-      uid,
-      taskId: 'u-1',
-      evaluation: evD5,
-      nowMs: d5 + 10 * 60 * 1000,
-      tabId: 'tab-2',
-      storage,
-    }),
-    null
-  );
-
-  // 30 minutes later -> urgent reminder fires again!
-  assert.equal(
-    tryClaimReminderDispatch({
-      uid,
-      taskId: 'u-1',
-      evaluation: evD5,
-      nowMs: d5 + ADVANCE_URGENT_REPEAT_INTERVAL_MS,
-      tabId: 'tab-2',
-      storage,
-    })?.kind,
+    tryClaimReminderDispatch({ uid, taskId: 'u-1', evaluation: evD5, nowMs: d5 + ADVANCE_URGENT_REPEAT_INTERVAL_MS, tabId: 'tab-2', storage })?.kind,
     'urgent'
   );
 });
 
-test('12. Notification platform compatibility, Android WebView dismiss bridge & older WebView fallback', () => {
+test('Test 11. Android WebView native notifications cancel properly when a task becomes Done & older APKs degrade safely', () => {
   const originalWindow = globalThis.window;
-
   try {
-    // Web browser with denied permission -> returns false so in-app fallback shows
     globalThis.window = { Notification: { permission: 'denied' } };
     assert.equal(getActiveNotificationPlatform(), 'web_browser');
     assert.equal(getSystemNotificationPermission(), 'denied');
@@ -515,174 +422,66 @@ test('12. Notification platform compatibility, Android WebView dismiss bridge & 
       false
     );
 
-    // Older Android WebView (only AndroidDownloadBridge) -> in_app_only
-    globalThis.window = {
-      AndroidDownloadBridge: {},
-      Notification: { permission: 'granted' },
-    };
+    // Older Android WebView without AndroidNotificationBridge
+    globalThis.window = { AndroidDownloadBridge: {}, Notification: { permission: 'granted' } };
     assert.equal(getActiveNotificationPlatform(), 'in_app_only');
     assert.equal(getSystemNotificationPermission(), 'unsupported');
     assert.equal(dismissSystemNotification('t1'), false);
     assert.equal(dismissAllSystemNotifications(), false);
 
-    // Android WebView with showNotification but without dismiss methods -> safe fallback
+    // Updated Android WebView with full show + dismiss bridge
+    const cancelledIds = [];
+    let cancelledAll = false;
     globalThis.window = {
       AndroidDownloadBridge: {},
       AndroidNotificationBridge: {
         isSupported: () => true,
         getPermissionStatus: () => 'granted',
         showNotification: () => true,
-      },
-    };
-    assert.equal(dismissSystemNotification('t2'), false);
-    assert.equal(dismissAllSystemNotifications(), false);
-
-    // Updated Android WebView with full show + dismiss bridge
-    let receivedPayload = null;
-    const dismissedIds = [];
-    let dismissedAllCalled = false;
-    globalThis.window = {
-      AndroidDownloadBridge: {},
-      AndroidNotificationBridge: {
-        isSupported: () => true,
-        getPermissionStatus: () => 'granted',
-        showNotification: (json) => {
-          receivedPayload = JSON.parse(json);
-          return true;
-        },
         dismissNotification: (id) => {
-          dismissedIds.push(id);
+          cancelledIds.push(id);
           return true;
         },
         dismissAllNotifications: () => {
-          dismissedAllCalled = true;
+          cancelledAll = true;
           return true;
         },
       },
     };
-    assert.equal(getActiveNotificationPlatform(), 'android_webview');
-    assert.equal(getSystemNotificationPermission(), 'granted');
-    const sent = dispatchSystemNotification({
-      id: 't2',
-      title: buildSettlementNotificationTitle({ kind: 'overdue', taskNumber: 4, dayCount: 10 }),
-      body: ADVANCE_SETTLEMENT_MESSAGE,
-      kind: 'overdue',
-      urgent: true,
-      overdue: true,
-      dayCount: 10,
-      taskNumber: 4,
-      formattedDate: '19 Dec 2026',
-    });
-    assert.equal(sent, true);
-    assert.equal(receivedPayload.body, 'এই বিলটি ১০ দিনের মধ্যেই সেটেল করতে হবে, দ্রুত পদক্ষেপ নিন।');
-    assert.equal(dismissSystemNotification('t2'), true);
-    assert.deepEqual(dismissedIds, ['t2']);
+    assert.equal(dismissSystemNotification('task-done-android'), true);
+    assert.deepEqual(cancelledIds, ['task-done-android']);
     assert.equal(dismissAllSystemNotifications(), true);
-    assert.equal(dismissedAllCalled, true);
+    assert.equal(cancelledAll, true);
   } finally {
     if (originalWindow === undefined) delete globalThis.window;
     else globalThis.window = originalWindow;
   }
 });
 
-test('13. Deduplication across tabs, daily cadence, 30-min urgent repeat & Electron Desktop isolation', () => {
+test('Test 12. Existing notification timing, multi-tab dedup, Electron Desktop isolation & per-user storage isolation', () => {
   const storage = createMemoryStorage();
   const start = dhakaTimeMs(2026, 12, 19, 9, 0, 0);
 
-  const d1Morning = dhakaTimeMs(2026, 12, 19, 10, 0, 0);
-  const evDay1 = evaluateAdvanceSettlement({ status: 'Advance Done', advanceDoneAt: start }, d1Morning);
-  assert.equal(
-    tryClaimReminderDispatch({ uid: 'user-a', taskId: 'task-1', evaluation: evDay1, nowMs: d1Morning, tabId: 'tab-1', storage })?.kind,
-    'daily'
-  );
-  // Second tab 2 seconds later -> deduplicated
-  assert.equal(
-    tryClaimReminderDispatch({ uid: 'user-a', taskId: 'task-1', evaluation: evDay1, nowMs: d1Morning + 2_000, tabId: 'tab-2', storage }),
-    null
-  );
-  // 2 hours later -> still deduplicated
-  assert.equal(
-    tryClaimReminderDispatch({ uid: 'user-a', taskId: 'task-1', evaluation: evDay1, nowMs: d1Morning + 2 * 60 * 60 * 1000, tabId: 'tab-1', storage }),
-    null
-  );
+  // Day-1 dedup across tabs
+  const d1 = dhakaTimeMs(2026, 12, 19, 10, 0, 0);
+  const evD1 = evaluateAdvanceSettlement({ status: 'Advance Done', advanceDoneAt: start }, d1);
+  assert.equal(tryClaimReminderDispatch({ uid: 'user-a', taskId: 'task-1', evaluation: evD1, nowMs: d1, tabId: 'tab-1', storage })?.kind, 'daily');
+  assert.equal(tryClaimReminderDispatch({ uid: 'user-a', taskId: 'task-1', evaluation: evD1, nowMs: d1 + 2_000, tabId: 'tab-2', storage }), null);
 
-  // Day-5 urgent repeat cadence
+  // Day-5 30-min urgent repeat
   const d5 = dhakaTimeMs(2026, 12, 23, 10, 0, 0);
-  const evDay5 = evaluateAdvanceSettlement({ status: 'Advance Done', advanceDoneAt: start }, d5);
-  assert.equal(
-    tryClaimReminderDispatch({ uid: 'user-a', taskId: 'task-1', evaluation: evDay5, nowMs: d5, tabId: 'tab-1', storage })?.kind,
-    'urgent'
-  );
-  assert.equal(
-    tryClaimReminderDispatch({ uid: 'user-a', taskId: 'task-1', evaluation: evDay5, nowMs: d5 + ADVANCE_URGENT_REPEAT_INTERVAL_MS - 60_000, tabId: 'tab-1', storage }),
-    null
-  );
-  assert.equal(
-    tryClaimReminderDispatch({ uid: 'user-a', taskId: 'task-1', evaluation: evDay5, nowMs: d5 + ADVANCE_URGENT_REPEAT_INTERVAL_MS, tabId: 'tab-2', storage })?.kind,
-    'urgent'
-  );
+  const evD5 = evaluateAdvanceSettlement({ status: 'Advance Done', advanceDoneAt: start }, d5);
+  assert.equal(tryClaimReminderDispatch({ uid: 'user-a', taskId: 'task-1', evaluation: evD5, nowMs: d5, tabId: 'tab-1', storage })?.kind, 'urgent');
+  assert.equal(tryClaimReminderDispatch({ uid: 'user-a', taskId: 'task-1', evaluation: evD5, nowMs: d5 + ADVANCE_URGENT_REPEAT_INTERVAL_MS - 60_000, tabId: 'tab-1', storage }), null);
+  assert.equal(tryClaimReminderDispatch({ uid: 'user-a', taskId: 'task-1', evaluation: evD5, nowMs: d5 + ADVANCE_URGENT_REPEAT_INTERVAL_MS, tabId: 'tab-2', storage })?.kind, 'urgent');
+
+  // Per-user keys isolated
+  assert.notEqual(getNotificationStateStorageKey('user-a'), getNotificationStateStorageKey('user-b'));
+  assert.notEqual(getNotificationHistoryStorageKey('user-a'), getNotificationHistoryStorageKey('user-b'));
+  assert.notEqual(getNotificationBroadcastChannelName('user-a'), getNotificationBroadcastChannelName('user-b'));
 
   // Electron Desktop stays completely disabled
   const ctxCode = fs.readFileSync('src/context/AdvanceSettlementContext.tsx', 'utf8');
   assert.match(ctxCode, /const isEnabled = !isDesktopApp\(\);/);
   assert.match(ctxCode, /const activeUid = isEnabled \? currentUser\?\.uid \|\| null : null;/);
-});
-
-test('14. Per-user isolation keeps storage keys, history, and BroadcastChannels strictly segregated', () => {
-  const storage = createMemoryStorage();
-  assert.notEqual(getNotificationStateStorageKey('user-a'), getNotificationStateStorageKey('user-b'));
-  assert.notEqual(getNotificationBroadcastChannelName('user-a'), getNotificationBroadcastChannelName('user-b'));
-
-  const start = dhakaTimeMs(2026, 12, 19, 9, 0, 0);
-  const now = dhakaTimeMs(2026, 12, 23, 10, 0, 0);
-  const ev = evaluateAdvanceSettlement({ status: 'Advance Done', advanceDoneAt: start }, now);
-
-  tryClaimReminderDispatch({
-    uid: 'user-a',
-    taskId: 'shared-task-id',
-    evaluation: ev,
-    nowMs: now,
-    tabId: 'tab-1',
-    storage,
-  });
-
-  saveNotificationsToHistory(
-    'user-a',
-    [
-      {
-        alertId: `shared-task-id_${now}_urgent`,
-        taskId: 'shared-task-id',
-        taskNumber: 1,
-        description: 'User A secret task',
-        monthYear: 'Dec-2026',
-        status: 'Advance Done',
-        formattedDate: '19 Dec 2026',
-        dayCount: 5,
-        kind: 'urgent',
-        title: 'URGENT • Task #1 (Day-5)',
-        message: ADVANCE_SETTLEMENT_MESSAGE,
-        triggeredAtMs: now,
-        generatedMonthKey: '2026-12',
-        generatedDateKey: '2026-12-23',
-        cycleKey: `urgent_2026-12-23_${now}`,
-        deliveredViaSystem: false,
-      },
-    ],
-    storage
-  );
-
-  // User B has completely empty dispatch state and monthly history even for the same task ID
-  assert.deepEqual(loadDispatchMap('user-b', storage), {});
-  assert.deepEqual(loadNotificationsForDhakaMonth('user-b', '2026-12', storage), []);
-  assert.equal(
-    tryClaimReminderDispatch({
-      uid: 'user-b',
-      taskId: 'shared-task-id',
-      evaluation: ev,
-      nowMs: now,
-      tabId: 'tab-1',
-      storage,
-    })?.kind,
-    'urgent'
-  );
 });

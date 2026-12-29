@@ -397,7 +397,10 @@ export const AdvanceSettlementSummaryBanner: React.FC = () => {
           </div>
 
           {activeCountdownTasks.length > 0 && (
-            <div className="space-y-1.5">
+            <div className="space-y-1.5" data-testid="advance-active-tracked-tasks">
+              <div className="text-[10.5px] font-bold uppercase tracking-wide opacity-75 px-0.5">
+                Active Unsettled Tasks ({activeCountdownTasks.length})
+              </div>
               {activeCountdownTasks.map(({ task, evaluation }) => (
                 <button
                   key={task.id}

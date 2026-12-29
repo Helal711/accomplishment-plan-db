@@ -29,6 +29,7 @@ import { sanitizeSavedItemDetailRows } from '../utils/itemsDetails';
 import {
   isAdvanceDoneStatus,
   isAdvanceSettlementEligibleTask,
+  isFinalDoneStatus,
   parseAdvanceDoneTimestampMillis,
 } from '../utils/advanceSettlement';
 
@@ -213,7 +214,8 @@ export function subscribeToTasks(
 export function subscribeToAdvanceSettlementTasks(
   uid: string,
   onUpdate: (tasks: TaskItem[]) => void,
-  onError?: (error: Error) => void
+  onError?: (error: Error) => void,
+  onSnapshotInfo?: (info: { doneTaskIds: string[]; fromCache: boolean }) => void
 ): () => void {
   if (!uid) {
     onUpdate([]);
@@ -228,15 +230,24 @@ export function subscribeToAdvanceSettlementTasks(
     q,
     (snapshot) => {
       const items: TaskItem[] = [];
+      const doneTaskIds: string[] = [];
       snapshot.docs.forEach((docSnap) => {
         const data = docSnap.data();
         if (data.ownerUid && data.ownerUid !== uid) return;
         const mapped = mapTaskDocumentData(docSnap.id, data, uid);
-        if (isAdvanceSettlementEligibleTask(mapped)) {
+        if (isFinalDoneStatus(mapped.status)) {
+          doneTaskIds.push(mapped.id);
+        } else if (isAdvanceSettlementEligibleTask(mapped)) {
           items.push(mapped);
         }
       });
       onUpdate(sortTasksDeterministically(items));
+      if (onSnapshotInfo) {
+        onSnapshotInfo({
+          doneTaskIds,
+          fromCache: snapshot.metadata.fromCache,
+        });
+      }
     },
     (err) => {
       console.error('[Firestore Diagnostics] Error subscribing to Advance Settlement tasks:', err);

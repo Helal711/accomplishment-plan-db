@@ -4,12 +4,13 @@
  * Strictly scoped per authenticated user (`ownerUid`) and per task ID.
  * Uses `localStorage` + `BroadcastChannel` (when available) so React re-renders,
  * React StrictMode double-mounts, status flips within the same interval, page reloads,
- * or multiple open browser tabs never produce duplicate reminders or resurrect
- * dismissed notifications within the same cycle.
+ * or multiple open browser tabs never produce duplicate reminders, resurrect
+ * dismissed notifications within the same cycle, leak prior-month notification history,
+ * or keep notifications for tasks that have reached final `Done`.
  *
- * Month-based separation strictly filters notification history/display by the
- * Asia/Dhaka calendar month (`YYYY-MM`) in which each notification was generated,
- * without ever resetting or stopping scheduled reminders for unfinished tasks.
+ * Month-based separation strictly restricts notification history/display to the
+ * active Asia/Dhaka calendar month (`YYYY-MM`) without ever resetting or stopping
+ * scheduled reminders for unfinished tasks.
  */
 
 import {
@@ -75,6 +76,13 @@ const CLAIM_LOCK_WINDOW_MS = 5_000;
 const MAX_NOTIFICATIONS_PER_MONTH = 150;
 const MAX_STORED_MONTHS = 12;
 
+function replaceObjectContents<T>(target: Record<string, T>, next: Record<string, T>): void {
+  for (const key of Object.keys(target)) {
+    delete target[key];
+  }
+  Object.assign(target, next);
+}
+
 export function getNotificationStateStorageKey(uid: string): string {
   return `apdb_adv_notif_v1_${uid}_state`;
 }
@@ -128,6 +136,11 @@ export function saveDispatchMap(
   }
 }
 
+/**
+ * Loads notification history safely and normalizes each item's Asia/Dhaka month bucket
+ * from its actual `triggeredAtMs` timestamp so stale or mis-bucketed records can never
+ * masquerade as belonging to another month.
+ */
 export function loadAllNotificationHistory(
   uid: string,
   storage: StorageLike | null
@@ -139,19 +152,42 @@ export function loadAllNotificationHistory(
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     const clean: MonthlyNotificationHistoryMap = {};
-    for (const [monthKey, list] of Object.entries(parsed)) {
-      if (!/^\d{4}-\d{2}$/.test(monthKey) || !Array.isArray(list)) continue;
-      clean[monthKey] = list.filter(
-        (item): item is StoredSettlementNotification =>
-          Boolean(
-            item &&
-              typeof item === 'object' &&
-              typeof item.alertId === 'string' &&
-              typeof item.taskId === 'string' &&
-              typeof item.triggeredAtMs === 'number' &&
-              Number.isFinite(item.triggeredAtMs)
-          )
-      );
+    for (const [bucketKey, list] of Object.entries(parsed)) {
+      if (!/^\d{4}-\d{2}$/.test(bucketKey) || !Array.isArray(list)) continue;
+      for (const rawItem of list) {
+        if (
+          !rawItem ||
+          typeof rawItem !== 'object' ||
+          typeof rawItem.alertId !== 'string' ||
+          typeof rawItem.taskId !== 'string' ||
+          typeof rawItem.triggeredAtMs !== 'number' ||
+          !Number.isFinite(rawItem.triggeredAtMs) ||
+          rawItem.triggeredAtMs <= 0
+        ) {
+          continue;
+        }
+        const actualMonthKey = getDhakaMonthKey(rawItem.triggeredAtMs);
+        // Reject entries stored under a mismatched month key or with a conflicting generatedMonthKey
+        if (bucketKey !== actualMonthKey) continue;
+        if (rawItem.generatedMonthKey && rawItem.generatedMonthKey !== actualMonthKey) continue;
+
+        const normalized: StoredSettlementNotification = {
+          ...(rawItem as StoredSettlementNotification),
+          generatedMonthKey: actualMonthKey,
+          generatedDateKey: getDhakaDateKey(rawItem.triggeredAtMs),
+        };
+        if (!clean[actualMonthKey]) {
+          clean[actualMonthKey] = [];
+        }
+        if (!clean[actualMonthKey].some((existing) => existing.alertId === normalized.alertId)) {
+          clean[actualMonthKey].push(normalized);
+        }
+      }
+    }
+    for (const monthKey of Object.keys(clean)) {
+      clean[monthKey] = clean[monthKey]
+        .sort((a, b) => b.triggeredAtMs - a.triggeredAtMs)
+        .slice(0, MAX_NOTIFICATIONS_PER_MONTH);
     }
     return clean;
   } catch {
@@ -166,7 +202,6 @@ export function saveAllNotificationHistory(
 ): void {
   if (!uid || !storage) return;
   try {
-    // Keep only the most recent MAX_STORED_MONTHS buckets to stay lightweight
     const sortedKeys = Object.keys(history)
       .filter((k) => /^\d{4}-\d{2}$/.test(k))
       .sort()
@@ -179,7 +214,11 @@ export function saveAllNotificationHistory(
         trimmed[key] = list.slice(0, MAX_NOTIFICATIONS_PER_MONTH);
       }
     }
-    storage.setItem(getNotificationHistoryStorageKey(uid), JSON.stringify(trimmed));
+    if (Object.keys(trimmed).length === 0) {
+      storage.removeItem(getNotificationHistoryStorageKey(uid));
+    } else {
+      storage.setItem(getNotificationHistoryStorageKey(uid), JSON.stringify(trimmed));
+    }
   } catch {
     // Ignore storage quota or private browsing errors cleanly
   }
@@ -230,14 +269,55 @@ export function loadNotificationsForDhakaMonth(
 }
 
 /**
+ * Actively prunes notification history in `storage` and in-memory fallback so ONLY
+ * notifications belonging to `activeMonthKey` (Asia/Dhaka `YYYY-MM`) remain.
+ * Does NOT touch `dispatchMap`, so unfinished tasks continue scheduled reminders
+ * seamlessly across month/year boundaries with their original `advanceDoneAt`.
+ */
+export function pruneNotificationHistoryToActiveMonth(
+  uid: string,
+  activeMonthKey: string,
+  storage: StorageLike | null,
+  memoryHistoryFallback?: MonthlyNotificationHistoryMap
+): MonthlyNotificationHistoryMap {
+  if (!uid || !/^\d{4}-\d{2}$/.test(activeMonthKey)) {
+    if (memoryHistoryFallback) replaceObjectContents(memoryHistoryFallback, {});
+    return {};
+  }
+
+  const rawSource = storage
+    ? loadAllNotificationHistory(uid, storage)
+    : memoryHistoryFallback || {};
+
+  const activeItems = filterNotificationsForDhakaMonth(
+    rawSource[activeMonthKey] || [],
+    activeMonthKey
+  );
+
+  const pruned: MonthlyNotificationHistoryMap =
+    activeItems.length > 0 ? { [activeMonthKey]: activeItems } : {};
+
+  if (storage) {
+    saveAllNotificationHistory(uid, pruned, storage);
+  }
+  if (memoryHistoryFallback) {
+    replaceObjectContents(memoryHistoryFallback, pruned);
+  }
+
+  return pruned;
+}
+
+/**
  * Saves one or more newly generated notifications into their exact Asia/Dhaka
  * `generatedMonthKey` bucket, deduplicating by `alertId` and keeping newest first.
+ * When `activeMonthKey` is provided, also drops any notifications outside that month.
  */
 export function saveNotificationsToHistory(
   uid: string,
   notifications: readonly StoredSettlementNotification[],
   storage: StorageLike | null,
-  memoryHistoryFallback?: MonthlyNotificationHistoryMap
+  memoryHistoryFallback?: MonthlyNotificationHistoryMap,
+  activeMonthKey?: string
 ): MonthlyNotificationHistoryMap {
   if (!uid || notifications.length === 0) {
     return memoryHistoryFallback || {};
@@ -248,7 +328,10 @@ export function saveNotificationsToHistory(
     : { ...(memoryHistoryFallback || {}) };
 
   for (const notif of notifications) {
+    if (!Number.isFinite(notif.triggeredAtMs) || notif.triggeredAtMs <= 0) continue;
     const monthKey = getDhakaMonthKey(notif.triggeredAtMs);
+    if (activeMonthKey && monthKey !== activeMonthKey) continue;
+
     const normalized: StoredSettlementNotification = {
       ...notif,
       generatedMonthKey: monthKey,
@@ -261,17 +344,137 @@ export function saveNotificationsToHistory(
       .slice(0, MAX_NOTIFICATIONS_PER_MONTH);
   }
 
+  const finalHistory: MonthlyNotificationHistoryMap = activeMonthKey
+    ? (() => {
+        const items = filterNotificationsForDhakaMonth(
+          history[activeMonthKey] || [],
+          activeMonthKey
+        );
+        return items.length > 0 ? { [activeMonthKey]: items } : {};
+      })()
+    : history;
+
   if (storage) {
-    saveAllNotificationHistory(uid, history, storage);
+    saveAllNotificationHistory(uid, finalHistory, storage);
   }
   if (memoryHistoryFallback) {
-    for (const key of Object.keys(memoryHistoryFallback)) {
-      delete memoryHistoryFallback[key];
-    }
-    Object.assign(memoryHistoryFallback, history);
+    replaceObjectContents(memoryHistoryFallback, finalHistory);
   }
 
-  return history;
+  return finalHistory;
+}
+
+/**
+ * Permanently removes all notification history entries (across every month bucket)
+ * and dispatch/deduplication records for the specified `taskIds` for a single user (`uid`).
+ *
+ * Used when a task reaches final `Done`, is deleted, or changes ownership.
+ * Never affects other tasks, other users, or the Firestore task document / `advanceDoneAt`.
+ */
+export function removeNotificationsForTasks(params: {
+  uid: string;
+  taskIds: readonly string[];
+  storage: StorageLike | null;
+  memoryDispatchFallback?: ReminderDispatchMap;
+  memoryHistoryFallback?: MonthlyNotificationHistoryMap;
+}): {
+  removedTaskIds: string[];
+  removedHistoryCount: number;
+  removedDispatchCount: number;
+  history: MonthlyNotificationHistoryMap;
+  dispatchMap: ReminderDispatchMap;
+} {
+  const { uid, taskIds, storage, memoryDispatchFallback, memoryHistoryFallback } = params;
+  const targetSet = new Set(taskIds.filter((id) => typeof id === 'string' && id.length > 0));
+
+  const currentHistory = storage
+    ? loadAllNotificationHistory(uid, storage)
+    : { ...(memoryHistoryFallback || {}) };
+  const currentDispatch = storage
+    ? loadDispatchMap(uid, storage)
+    : { ...(memoryDispatchFallback || {}) };
+
+  if (!uid || targetSet.size === 0) {
+    return {
+      removedTaskIds: [],
+      removedHistoryCount: 0,
+      removedDispatchCount: 0,
+      history: currentHistory,
+      dispatchMap: currentDispatch,
+    };
+  }
+
+  const removedTaskIdSet = new Set<string>();
+  let removedHistoryCount = 0;
+  let removedDispatchCount = 0;
+
+  const nextHistory: MonthlyNotificationHistoryMap = {};
+  for (const [monthKey, list] of Object.entries(currentHistory)) {
+    const kept: StoredSettlementNotification[] = [];
+    for (const item of list) {
+      if (targetSet.has(item.taskId)) {
+        removedHistoryCount += 1;
+        removedTaskIdSet.add(item.taskId);
+      } else {
+        kept.push(item);
+      }
+    }
+    if (kept.length > 0) {
+      nextHistory[monthKey] = kept;
+    }
+  }
+
+  const nextDispatch: ReminderDispatchMap = {};
+  for (const [taskId, record] of Object.entries(currentDispatch)) {
+    if (targetSet.has(taskId)) {
+      removedDispatchCount += 1;
+      removedTaskIdSet.add(taskId);
+    } else {
+      nextDispatch[taskId] = record;
+    }
+  }
+
+  if (removedHistoryCount > 0 && storage) {
+    saveAllNotificationHistory(uid, nextHistory, storage);
+  }
+  if (memoryHistoryFallback) {
+    replaceObjectContents(memoryHistoryFallback, nextHistory);
+  }
+
+  if (removedDispatchCount > 0 && storage) {
+    saveDispatchMap(uid, nextDispatch, storage);
+  }
+  if (memoryDispatchFallback) {
+    replaceObjectContents(memoryDispatchFallback, nextDispatch);
+  }
+
+  return {
+    removedTaskIds: Array.from(removedTaskIdSet),
+    removedHistoryCount,
+    removedDispatchCount,
+    history: nextHistory,
+    dispatchMap: nextDispatch,
+  };
+}
+
+/**
+ * Returns all unique task IDs currently tracked inside this user's local notification
+ * history and dispatch state.
+ */
+export function collectTrackedLocalTaskIds(
+  history: MonthlyNotificationHistoryMap,
+  dispatchMap: ReminderDispatchMap
+): string[] {
+  const ids = new Set<string>();
+  for (const list of Object.values(history)) {
+    for (const item of list) {
+      if (item.taskId) ids.add(item.taskId);
+    }
+  }
+  for (const taskId of Object.keys(dispatchMap)) {
+    if (taskId) ids.add(taskId);
+  }
+  return Array.from(ids);
 }
 
 /**
@@ -321,7 +524,7 @@ export function markNotificationDismissed(params: {
       saveAllNotificationHistory(uid, history, storage);
     }
     if (memoryHistoryFallback) {
-      Object.assign(memoryHistoryFallback, history);
+      replaceObjectContents(memoryHistoryFallback, history);
     }
   }
 
@@ -339,7 +542,7 @@ export function markNotificationDismissed(params: {
       saveDispatchMap(uid, dispatchMap, storage);
     }
     if (memoryDispatchFallback) {
-      memoryDispatchFallback[taskId] = dispatchMap[taskId];
+      replaceObjectContents(memoryDispatchFallback, dispatchMap);
     }
   }
 
@@ -396,7 +599,7 @@ export function markAllNotificationsDismissedForMonth(params: {
       saveAllNotificationHistory(uid, history, storage);
     }
     if (memoryHistoryFallback) {
-      Object.assign(memoryHistoryFallback, history);
+      replaceObjectContents(memoryHistoryFallback, history);
     }
   }
 
@@ -412,13 +615,13 @@ export function markAllNotificationsDismissedForMonth(params: {
         dismissedCycleKey: cycleKey,
         lastDismissedAtMs: dismissedAtMs,
       };
-      if (memoryDispatchFallback) {
-        memoryDispatchFallback[taskId] = dispatchMap[taskId];
-      }
     }
 
     if (storage) {
       saveDispatchMap(uid, dispatchMap, storage);
+    }
+    if (memoryDispatchFallback) {
+      replaceObjectContents(memoryDispatchFallback, dispatchMap);
     }
   }
 

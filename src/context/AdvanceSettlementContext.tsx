@@ -20,12 +20,13 @@ import {
   getDhakaDateKey,
   getDhakaMonthKey,
   getMsUntilNextDhakaMidnight,
+  isFinalDoneStatus,
 } from '../utils/advanceSettlement';
 import {
   MonthlyNotificationHistoryMap,
   ReminderDispatchMap,
-  ReminderKind,
   StoredSettlementNotification,
+  collectTrackedLocalTaskIds,
   createTabInstanceId,
   filterNotificationsForDhakaMonth,
   getNotificationBroadcastChannelName,
@@ -34,8 +35,11 @@ import {
   getSafeLocalStorage,
   isPermissionPromptDismissed,
   loadAllNotificationHistory,
+  loadDispatchMap,
   markAllNotificationsDismissedForMonth,
   markNotificationDismissed,
+  pruneNotificationHistoryToActiveMonth,
+  removeNotificationsForTasks,
   saveNotificationsToHistory,
   setPermissionPromptDismissed,
   tryClaimReminderDispatch,
@@ -135,7 +139,9 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
   const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
   const latestTasksRef = useRef<TaskItem[]>([]);
   const prevEligibleIdsRef = useRef<Set<string>>(new Set());
+  const activeToastsRef = useRef<ActiveSettlementAlert[]>([]);
   latestTasksRef.current = rawEligibleTasks;
+  activeToastsRef.current = activeToasts;
 
   const currentMonthKey = useMemo(() => getDhakaMonthKey(nowMs), [nowMs]);
   const currentMonthLabel = useMemo(() => formatDhakaMonthLabel(currentMonthKey), [currentMonthKey]);
@@ -147,7 +153,86 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
     [rawEligibleTasks]
   );
 
-  // Reset all state cleanly and hydrate current user's stored monthly history whenever user changes
+  // Cleanly removes all notification history, dispatch records, active toasts,
+  // browser notifications, and Android native notifications for completed/deleted/reassigned tasks.
+  const cleanupCompletedTasks = useCallback(
+    (taskIds: readonly string[], options?: { broadcast?: boolean; forceSystemCancel?: boolean }) => {
+      if (!activeUid || taskIds.length === 0) return;
+
+      const uniqueIds = Array.from(new Set(taskIds.filter(Boolean)));
+      if (uniqueIds.length === 0) return;
+
+      const storage = getSafeLocalStorage();
+      const targetSet = new Set(uniqueIds);
+
+      const {
+        removedTaskIds,
+        removedHistoryCount,
+        removedDispatchCount,
+        history: nextHistory,
+      } = removeNotificationsForTasks({
+        uid: activeUid,
+        taskIds: uniqueIds,
+        storage,
+        memoryDispatchFallback: memoryFallbackRef.current,
+        memoryHistoryFallback: memoryHistoryFallbackRef.current,
+      });
+
+      const activeMonthKey = currentMonthKeyRef.current;
+      const prunedHistory = pruneNotificationHistoryToActiveMonth(
+        activeUid,
+        activeMonthKey,
+        storage,
+        memoryHistoryFallbackRef.current
+      );
+
+      // Update React history state strictly with active month data
+      if (removedHistoryCount > 0 || Object.keys(nextHistory).length !== Object.keys(prunedHistory).length) {
+        setNotificationHistory({ ...prunedHistory });
+      } else {
+        setNotificationHistory((prev) => {
+          const prevBucket = prev[activeMonthKey] || [];
+          const nextBucket = prevBucket.filter((item) => !targetSet.has(item.taskId));
+          if (nextBucket.length === prevBucket.length) return prev;
+          return nextBucket.length > 0 ? { [activeMonthKey]: nextBucket } : {};
+        });
+      }
+
+      const hadVisibleToast = activeToastsRef.current.some((alert) => targetSet.has(alert.taskId));
+      setActiveToasts((prev) => prev.filter((alert) => !targetSet.has(alert.taskId)));
+
+      const idsToCancelSystem = new Set<string>(removedTaskIds);
+      if (options?.forceSystemCancel) {
+        for (const id of uniqueIds) idsToCancelSystem.add(id);
+      } else {
+        for (const toast of activeToastsRef.current) {
+          if (targetSet.has(toast.taskId)) idsToCancelSystem.add(toast.taskId);
+        }
+      }
+      for (const taskId of idsToCancelSystem) {
+        dismissSystemNotification(taskId);
+      }
+
+      if (
+        (options?.broadcast ?? true) &&
+        (removedHistoryCount > 0 || removedDispatchCount > 0 || hadVisibleToast || idsToCancelSystem.size > 0)
+      ) {
+        try {
+          broadcastChannelRef.current?.postMessage({
+            type: 'tasks_cleaned_up',
+            taskIds: Array.from(idsToCancelSystem.size > 0 ? idsToCancelSystem : targetSet),
+            monthKey: activeMonthKey,
+            tabId: tabIdRef.current,
+          });
+        } catch {
+          // Ignore BroadcastChannel errors
+        }
+      }
+    },
+    [activeUid]
+  );
+
+  // Reset all state cleanly and hydrate ONLY the active Asia/Dhaka month's stored history on login/user switch
   useEffect(() => {
     if (!activeUid) {
       setRawEligibleTasks([]);
@@ -161,18 +246,25 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
     }
 
     const storage = getSafeLocalStorage();
-    const hydratedHistory = loadAllNotificationHistory(activeUid, storage);
+    const activeMonthKey = getDhakaMonthKey(Date.now());
+    const activeMonthHistory = pruneNotificationHistoryToActiveMonth(
+      activeUid,
+      activeMonthKey,
+      storage
+    );
+    const hydratedDispatch = loadDispatchMap(activeUid, storage);
+
     setPromptDismissed(isPermissionPromptDismissed(activeUid, storage));
     setPermissionState(getSystemNotificationPermission());
     setNotificationPlatform(getActiveNotificationPlatform());
     setActiveToasts([]);
-    setNotificationHistory(hydratedHistory);
-    memoryFallbackRef.current = {};
-    memoryHistoryFallbackRef.current = { ...hydratedHistory };
+    setNotificationHistory(activeMonthHistory);
+    memoryFallbackRef.current = { ...hydratedDispatch };
+    memoryHistoryFallbackRef.current = { ...activeMonthHistory };
     prevEligibleIdsRef.current = new Set();
   }, [activeUid]);
 
-  // Listen for Android WebView native permission callback events & tab visibility changes
+  // Listen for Android WebView native permission callback events & tab focus
   useEffect(() => {
     if (!isEnabled) return;
 
@@ -200,26 +292,73 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
   }, [isEnabled]);
 
   // Subscribe strictly to authenticated user's tracked Advance Settlement tasks across all months
-  // (continues through all intermediate statuses until final `Done`)
+  // (continues through all intermediate statuses until final `Done`) and purge history for Done tasks
   useEffect(() => {
     if (!activeUid) return;
 
     const unsubscribe = subscribeToAdvanceSettlementTasks(
       activeUid,
       (tasks) => {
+        const prevIds = prevEligibleIdsRef.current;
+        const nextIds = new Set(tasks.map((t) => t.id));
+        const departedIds: string[] = [];
+        for (const prevId of prevIds) {
+          if (!nextIds.has(prevId)) {
+            departedIds.push(prevId);
+          }
+        }
+        prevEligibleIdsRef.current = nextIds;
+        latestTasksRef.current = tasks;
         setRawEligibleTasks(tasks);
+
+        if (departedIds.length > 0) {
+          cleanupCompletedTasks(departedIds, { broadcast: true, forceSystemCancel: true });
+        }
       },
       (err) => {
         console.warn('[AdvanceSettlement] Listener error:', err.message);
+      },
+      ({ doneTaskIds, fromCache }) => {
+        const storage = getSafeLocalStorage();
+        const storedHistory = loadAllNotificationHistory(activeUid, storage);
+        const storedDispatch = loadDispatchMap(activeUid, storage);
+        const trackedLocalIds = collectTrackedLocalTaskIds(storedHistory, storedDispatch);
+        const trackedLocalSet = new Set(trackedLocalIds);
+
+        const idsToClean = new Set<string>();
+
+        // 1. Always purge final-Done tasks that still have local history, dispatch state, or active toast
+        for (const doneId of doneTaskIds) {
+          if (
+            trackedLocalSet.has(doneId) ||
+            activeToastsRef.current.some((alert) => alert.taskId === doneId)
+          ) {
+            idsToClean.add(doneId);
+          }
+        }
+
+        // 2. When snapshot is authoritative (not offline cache), also purge deleted/reassigned orphan IDs
+        if (!fromCache) {
+          const currentEligibleIds = new Set(latestTasksRef.current.map((t) => t.id));
+          for (const localId of trackedLocalIds) {
+            if (!currentEligibleIds.has(localId)) {
+              idsToClean.add(localId);
+            }
+          }
+        }
+
+        if (idsToClean.size > 0) {
+          cleanupCompletedTasks(Array.from(idsToClean), { broadcast: true, forceSystemCancel: true });
+        }
       }
     );
 
     return () => {
       unsubscribe();
     };
-  }, [activeUid]);
+  }, [activeUid, cleanupCompletedTasks]);
 
-  // Schedule exact Asia/Dhaka midnight rollover so Task Card day counts and month visibility roll over automatically
+  // Schedule exact Asia/Dhaka midnight rollover so Task Card day counts and month history roll over immediately
   useEffect(() => {
     if (!activeUid) return;
 
@@ -238,18 +377,19 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
     };
   }, [activeUid]);
 
-  // Remove active toasts and clear stale system notifications immediately when a task
-  // reaches final `Done`, gets deleted, or changes ownership
+  // Immediately purge old-month history from localStorage, memory cache, React state, and active toasts
+  // whenever the Asia/Dhaka calendar month changes (e.g. Dec 2026 -> Jan 2027).
+  // Dispatch records stay untouched so unfinished tasks keep receiving scheduled reminders.
   useEffect(() => {
     if (!activeUid) return;
-    const prevIds = prevEligibleIdsRef.current;
-    for (const prevId of prevIds) {
-      if (!eligibleTaskIds.has(prevId)) {
-        dismissSystemNotification(prevId);
-      }
-    }
-    prevEligibleIdsRef.current = new Set(eligibleTaskIds);
-
+    const storage = getSafeLocalStorage();
+    const prunedHistory = pruneNotificationHistoryToActiveMonth(
+      activeUid,
+      currentMonthKey,
+      storage,
+      memoryHistoryFallbackRef.current
+    );
+    setNotificationHistory({ ...prunedHistory });
     setActiveToasts((prev) =>
       prev.filter(
         (alert) =>
@@ -258,28 +398,39 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
           !alert.dismissed
       )
     );
-  }, [activeUid, eligibleTaskIds, currentMonthKey]);
-
-  // Strictly drop any previous-month toast immediately when Asia/Dhaka month rolls over
-  useEffect(() => {
-    if (!activeUid) return;
-    setActiveToasts((prev) => prev.filter((alert) => alert.generatedMonthKey === currentMonthKey));
-  }, [activeUid, currentMonthKey]);
+  }, [activeUid, currentMonthKey, eligibleTaskIds]);
 
   // Core evaluation & deduplicated reminder dispatcher
   const runReminderCheck = useCallback(
     (checkTimeMs: number) => {
       if (!activeUid) return;
-      const tasks = latestTasksRef.current;
-      if (tasks.length === 0) return;
 
       const storage = getSafeLocalStorage();
       const checkMonthKey = getDhakaMonthKey(checkTimeMs);
       const checkDateKey = getDhakaDateKey(checkTimeMs);
+
+      // Ensure underlying history state is strictly aligned with the active Asia/Dhaka month
+      if (checkMonthKey !== currentMonthKeyRef.current) {
+        currentMonthKeyRef.current = checkMonthKey;
+        const pruned = pruneNotificationHistoryToActiveMonth(
+          activeUid,
+          checkMonthKey,
+          storage,
+          memoryHistoryFallbackRef.current
+        );
+        setNotificationHistory({ ...pruned });
+        setActiveToasts((prev) => prev.filter((a) => a.generatedMonthKey === checkMonthKey));
+      }
+
+      const tasks = latestTasksRef.current;
+      if (tasks.length === 0) return;
+
       const newAlerts: ActiveSettlementAlert[] = [];
 
       for (const task of tasks) {
         if (!task.id || (task.ownerUid && task.ownerUid !== activeUid)) continue;
+        if (isFinalDoneStatus(task.status)) continue;
+
         const evaluation = evaluateAdvanceSettlement(task, checkTimeMs);
         if (!evaluation.isEligible || !evaluation.hasValidAdvanceDoneDate || evaluation.dayCount === null) {
           continue;
@@ -357,7 +508,8 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
           activeUid,
           newAlerts,
           storage,
-          memoryHistoryFallbackRef.current
+          memoryHistoryFallbackRef.current,
+          checkMonthKey
         );
         setNotificationHistory({ ...updatedHistory });
 
@@ -368,7 +520,6 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
             (a) => !newTaskIds.has(a.taskId) && a.generatedMonthKey === activeMonthKey && !a.dismissed
           );
           const visibleNew = newAlerts.filter((a) => a.generatedMonthKey === activeMonthKey);
-          // Show most urgent/overdue alerts first
           const combined = [...visibleNew, ...retained].sort((a, b) => {
             if (b.dayCount !== a.dayCount) return b.dayCount - a.dayCount;
             return b.triggeredAtMs - a.triggeredAtMs;
@@ -380,9 +531,22 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
     [activeUid]
   );
 
-  // Set up BroadcastChannel + storage listener for cross-tab deduplication, history sync, and dismissal sync
+  // Set up BroadcastChannel + storage listener for cross-tab deduplication, history sync, dismissal sync, and Done cleanup
   useEffect(() => {
     if (!activeUid) return;
+
+    const syncHistoryFromStorage = () => {
+      const storage = getSafeLocalStorage();
+      const activeMonthKey = currentMonthKeyRef.current;
+      const freshHistory = pruneNotificationHistoryToActiveMonth(
+        activeUid,
+        activeMonthKey,
+        storage,
+        memoryHistoryFallbackRef.current
+      );
+      setNotificationHistory({ ...freshHistory });
+      return freshHistory;
+    };
 
     let channel: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== 'undefined') {
@@ -393,30 +557,32 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
           const msg = event.data as {
             type?: string;
             taskId?: string;
+            taskIds?: string[];
             alertId?: string;
-            alertIds?: string[];
             monthKey?: string;
             tabId?: string;
           } | null;
           if (!msg || msg.tabId === tabIdRef.current) return;
 
-          if (msg.type === 'reminder_dispatched' && msg.taskId) {
-            // Another tab handled this task's scheduled alert — remove stale duplicate toast if any
-            // and refresh monthly history from storage
+          if (msg.type === 'tasks_cleaned_up' && Array.isArray(msg.taskIds) && msg.taskIds.length > 0) {
+            const removedSet = new Set(msg.taskIds);
+            setActiveToasts((prev) => prev.filter((a) => !removedSet.has(a.taskId)));
+            for (const taskId of removedSet) {
+              dismissSystemNotification(taskId);
+            }
+            const freshDispatch = loadDispatchMap(activeUid, getSafeLocalStorage());
+            memoryFallbackRef.current = { ...freshDispatch };
+            syncHistoryFromStorage();
+          } else if (msg.type === 'reminder_dispatched' && msg.taskId) {
             setActiveToasts((prev) => prev.filter((a) => a.taskId !== msg.taskId));
-            const freshHistory = loadAllNotificationHistory(activeUid, getSafeLocalStorage());
-            memoryHistoryFallbackRef.current = { ...freshHistory };
-            setNotificationHistory(freshHistory);
+            // Strictly keep only active Asia/Dhaka month entries
+            syncHistoryFromStorage();
           } else if (msg.type === 'notification_dismissed' && msg.alertId) {
             setActiveToasts((prev) => prev.filter((a) => a.alertId !== msg.alertId));
-            const freshHistory = loadAllNotificationHistory(activeUid, getSafeLocalStorage());
-            memoryHistoryFallbackRef.current = { ...freshHistory };
-            setNotificationHistory(freshHistory);
+            syncHistoryFromStorage();
           } else if (msg.type === 'notifications_dismissed_all' && msg.monthKey) {
             setActiveToasts((prev) => prev.filter((a) => a.generatedMonthKey !== msg.monthKey));
-            const freshHistory = loadAllNotificationHistory(activeUid, getSafeLocalStorage());
-            memoryHistoryFallbackRef.current = { ...freshHistory };
-            setNotificationHistory(freshHistory);
+            syncHistoryFromStorage();
           }
         };
       } catch {
@@ -428,28 +594,21 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
     const historyStorageKey = getNotificationHistoryStorageKey(activeUid);
 
     const handleStorageChange = (event: StorageEvent) => {
-      if (event.key === storageKey && event.newValue) {
-        try {
-          const parsed = JSON.parse(event.newValue) as ReminderDispatchMap;
-          if (parsed && typeof parsed === 'object') {
-            memoryFallbackRef.current = parsed;
-          }
-        } catch {
-          // Ignore malformed storage payload
-        }
+      if (event.key === storageKey) {
+        const freshDispatch = loadDispatchMap(activeUid, getSafeLocalStorage());
+        memoryFallbackRef.current = { ...freshDispatch };
       } else if (event.key === historyStorageKey) {
-        const freshHistory = loadAllNotificationHistory(activeUid, getSafeLocalStorage());
-        memoryHistoryFallbackRef.current = { ...freshHistory };
-        setNotificationHistory(freshHistory);
-        const dismissedIds = new Set<string>();
-        for (const list of Object.values(freshHistory)) {
-          for (const item of list) {
-            if (item.dismissed) dismissedIds.add(item.alertId);
-          }
-        }
-        if (dismissedIds.size > 0) {
-          setActiveToasts((prev) => prev.filter((a) => !dismissedIds.has(a.alertId)));
-        }
+        const freshHistory = syncHistoryFromStorage();
+        const activeMonthKey = currentMonthKeyRef.current;
+        const activeBucket = freshHistory[activeMonthKey] || [];
+        const activeValidIds = new Set(
+          activeBucket.filter((item) => !item.dismissed).map((item) => item.alertId)
+        );
+        setActiveToasts((prev) =>
+          prev.filter(
+            (a) => a.generatedMonthKey === activeMonthKey && activeValidIds.has(a.alertId)
+          )
+        );
       }
     };
 
@@ -517,7 +676,7 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
       const targetMonthKey = target?.generatedMonthKey || monthKey;
       const targetCycleKey = target?.cycleKey;
 
-      const { history: updatedHistory } = markNotificationDismissed({
+      markNotificationDismissed({
         uid: activeUid,
         alertId,
         taskId: targetTaskId,
@@ -529,7 +688,13 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
         memoryHistoryFallback: memoryHistoryFallbackRef.current,
       });
 
-      setNotificationHistory({ ...updatedHistory });
+      const pruned = pruneNotificationHistoryToActiveMonth(
+        activeUid,
+        monthKey,
+        getSafeLocalStorage(),
+        memoryHistoryFallbackRef.current
+      );
+      setNotificationHistory({ ...pruned });
 
       if (targetTaskId) {
         dismissSystemNotification(targetTaskId);
@@ -557,17 +722,22 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
 
     setActiveToasts((prev) => prev.filter((item) => item.generatedMonthKey !== monthKey));
 
-    const { dismissedAlertIds, dismissedTaskIds, history: updatedHistory } =
-      markAllNotificationsDismissedForMonth({
-        uid: activeUid,
-        monthKey,
-        dismissedAtMs: Date.now(),
-        storage: getSafeLocalStorage(),
-        memoryDispatchFallback: memoryFallbackRef.current,
-        memoryHistoryFallback: memoryHistoryFallbackRef.current,
-      });
+    const { dismissedAlertIds, dismissedTaskIds } = markAllNotificationsDismissedForMonth({
+      uid: activeUid,
+      monthKey,
+      dismissedAtMs: Date.now(),
+      storage: getSafeLocalStorage(),
+      memoryDispatchFallback: memoryFallbackRef.current,
+      memoryHistoryFallback: memoryHistoryFallbackRef.current,
+    });
 
-    setNotificationHistory({ ...updatedHistory });
+    const pruned = pruneNotificationHistoryToActiveMonth(
+      activeUid,
+      monthKey,
+      getSafeLocalStorage(),
+      memoryHistoryFallbackRef.current
+    );
+    setNotificationHistory({ ...pruned });
     dismissAllSystemNotifications();
 
     try {
