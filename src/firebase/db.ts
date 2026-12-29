@@ -28,7 +28,7 @@ import {
 import { sanitizeSavedItemDetailRows } from '../utils/itemsDetails';
 import {
   isAdvanceDoneStatus,
-  isAdvanceSettlementEligibleStatus,
+  isAdvanceSettlementEligibleTask,
   parseAdvanceDoneTimestampMillis,
 } from '../utils/advanceSettlement';
 
@@ -204,9 +204,11 @@ export function subscribeToTasks(
 }
 
 /**
- * Subscribes strictly to the authenticated user's own Advance Done & Payment Approval Ready
- * tasks across ALL months (using only the single-field `ownerUid` filter so zero composite
+ * Subscribes strictly to the authenticated user's own Advance Settlement tracked tasks
+ * across ALL months (using only the single-field `ownerUid` filter so zero composite
  * Firestore indexes are required and case-insensitive status matching works cleanly).
+ * Includes any non-`Done` task with a valid `advanceDoneAt` plus legacy tasks still in
+ * `Advance Done` or `Payment Approval Ready`.
  */
 export function subscribeToAdvanceSettlementTasks(
   uid: string,
@@ -230,7 +232,7 @@ export function subscribeToAdvanceSettlementTasks(
         const data = docSnap.data();
         if (data.ownerUid && data.ownerUid !== uid) return;
         const mapped = mapTaskDocumentData(docSnap.id, data, uid);
-        if (isAdvanceSettlementEligibleStatus(mapped.status)) {
+        if (isAdvanceSettlementEligibleTask(mapped)) {
           items.push(mapped);
         }
       });

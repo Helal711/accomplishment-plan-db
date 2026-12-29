@@ -15,7 +15,8 @@ import { ADVANCE_SETTLEMENT_MESSAGE } from '../utils/advanceSettlement';
 
 /**
  * In-app reminder toast stack shown cleanly whenever a daily, urgent (Day-5+),
- * or overdue (Day-10+) Advance Settlement reminder triggers.
+ * or overdue (Day-10+) Advance Settlement reminder triggers for the current
+ * Asia/Dhaka calendar month.
  * Also serves as the guaranteed fallback when browser or Android WebView system
  * notifications are denied or unsupported.
  */
@@ -35,6 +36,7 @@ export const AdvanceSettlementToastStack: React.FC = () => {
         <div className="flex justify-end pointer-events-auto">
           <button
             type="button"
+            data-testid="advance-dismiss-all-toasts-btn"
             onClick={dismissAllToasts}
             className="text-[11px] font-semibold text-gray-700 bg-white/95 hover:bg-gray-100 border border-gray-300 px-2.5 py-1 rounded-full shadow-sm transition-colors"
           >
@@ -52,6 +54,7 @@ export const AdvanceSettlementToastStack: React.FC = () => {
             key={alert.alertId}
             role={isDanger ? 'alert' : 'status'}
             data-testid={`advance-reminder-toast-${alert.taskId}`}
+            data-month-key={alert.generatedMonthKey}
             className={`pointer-events-auto rounded-xl border shadow-xl p-3 animate-toast-enter ${
               isDanger
                 ? 'bg-red-50 border-red-400 text-red-950'
@@ -137,13 +140,17 @@ export const AdvanceSettlementToastStack: React.FC = () => {
 
               <button
                 type="button"
+                data-testid={`advance-dismiss-toast-btn-${alert.taskId}`}
                 onClick={() => dismissToast(alert.alertId)}
-                aria-label="Close reminder"
-                className={`p-1 rounded-md flex-shrink-0 transition-colors ${
-                  isDanger ? 'text-red-500 hover:bg-red-100' : 'text-blue-500 hover:bg-blue-100'
+                aria-label="Dismiss notification"
+                title="Dismiss notification"
+                className={`p-1.5 rounded-md flex-shrink-0 transition-colors ${
+                  isDanger
+                    ? 'text-red-600 hover:bg-red-100'
+                    : 'text-blue-600 hover:bg-blue-100'
                 }`}
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
           </div>
@@ -155,16 +162,22 @@ export const AdvanceSettlementToastStack: React.FC = () => {
 
 /**
  * Compact Dashboard banner summarizing active Advance Settlement countdowns,
- * Day-5+ danger / Day-10+ overdue tasks, legacy tasks missing `advanceDoneAt`,
+ * Day-5+ danger / Day-10+ overdue tasks, current Asia/Dhaka month notification list
+ * with individual & Dismiss-All controls, legacy tasks missing `advanceDoneAt`,
  * and the single user-initiated notification permission action.
  */
 export const AdvanceSettlementSummaryBanner: React.FC = () => {
   const {
     isEnabled,
+    currentMonthKey,
+    currentMonthLabel,
     activeCountdownTasks,
     dangerTasks,
     overdueTasks,
     legacyMissingDateTasks,
+    monthNotifications,
+    dismissNotification,
+    dismissAllNotifications,
     permissionState,
     notificationPlatform,
     shouldShowEnablePrompt,
@@ -175,7 +188,13 @@ export const AdvanceSettlementSummaryBanner: React.FC = () => {
   const navigate = useNavigate();
 
   if (!isEnabled) return null;
-  if (activeCountdownTasks.length === 0 && legacyMissingDateTasks.length === 0) return null;
+  if (
+    activeCountdownTasks.length === 0 &&
+    legacyMissingDateTasks.length === 0 &&
+    monthNotifications.length === 0
+  ) {
+    return null;
+  }
 
   const hasDanger = dangerTasks.length > 0;
   const hasOverdue = overdueTasks.length > 0;
@@ -232,6 +251,14 @@ export const AdvanceSettlementSummaryBanner: React.FC = () => {
                   {dangerTasks.length} Urgent (Day-5+)
                 </span>
               )}
+              {monthNotifications.length > 0 && (
+                <span
+                  data-testid="advance-month-notification-count"
+                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-white/90 text-gray-800 border border-black/15"
+                >
+                  {monthNotifications.length} {monthNotifications.length === 1 ? 'Alert' : 'Alerts'} ({currentMonthLabel})
+                </span>
+              )}
               {legacyMissingDateTasks.length > 0 && (
                 <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
                   {legacyMissingDateTasks.length} Missing Date
@@ -286,8 +313,89 @@ export const AdvanceSettlementSummaryBanner: React.FC = () => {
       {expanded && (
         <div
           data-testid="advance-settlement-banner-details"
-          className="mt-2.5 pt-2.5 border-t border-black/10 space-y-2"
+          className="mt-2.5 pt-2.5 border-t border-black/10 space-y-2.5"
         >
+          {/* Current Asia/Dhaka Month Notification Panel */}
+          <div
+            data-testid="advance-monthly-notifications-panel"
+            data-month-key={currentMonthKey}
+            className="rounded-lg border border-black/10 bg-white/80 p-2 space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-gray-800">
+                <Bell className="w-3.5 h-3.5 text-app-primary" aria-hidden="true" />
+                <span>Notifications • {currentMonthLabel}</span>
+              </div>
+              {monthNotifications.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="advance-dismiss-all-notifications-btn"
+                  onClick={dismissAllNotifications}
+                  className="text-[10.5px] font-semibold text-gray-700 hover:text-red-700 hover:bg-red-50 px-2 py-0.5 rounded border border-gray-300 transition-colors"
+                >
+                  Dismiss all ({monthNotifications.length})
+                </button>
+              )}
+            </div>
+
+            {monthNotifications.length === 0 ? (
+              <p className="text-[11px] text-gray-500">
+                No active notifications for {currentMonthLabel}.
+              </p>
+            ) : (
+              <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                {monthNotifications.map((alert) => {
+                  const isDanger = alert.kind === 'urgent' || alert.kind === 'overdue';
+                  return (
+                    <div
+                      key={alert.alertId}
+                      data-testid={`advance-panel-notification-${alert.taskId}`}
+                      data-month-key={alert.generatedMonthKey}
+                      className={`rounded-md border px-2 py-1.5 flex items-start gap-2 text-[11px] ${
+                        isDanger
+                          ? 'bg-red-50/90 border-red-200 text-red-950'
+                          : 'bg-blue-50/70 border-blue-200 text-blue-950'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/tasks/${alert.taskId}`)}
+                        className="flex-1 min-w-0 text-left"
+                      >
+                        <div className="font-semibold truncate">
+                          #{alert.taskNumber}. {alert.description}
+                        </div>
+                        <div className="opacity-80 flex items-center flex-wrap gap-x-1.5">
+                          <span>Advance Done: {alert.formattedDate}</span>
+                          <span>•</span>
+                          <span className={isDanger ? 'font-bold text-red-700' : 'font-semibold'}>
+                            Day-{alert.dayCount}
+                          </span>
+                          <span>•</span>
+                          <span>{alert.status}</span>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`advance-dismiss-panel-btn-${alert.taskId}`}
+                        onClick={() => dismissNotification(alert.alertId)}
+                        aria-label={`Dismiss notification for task #${alert.taskNumber}`}
+                        title="Dismiss notification"
+                        className={`p-1 rounded flex-shrink-0 transition-colors ${
+                          isDanger
+                            ? 'text-red-600 hover:bg-red-100'
+                            : 'text-blue-600 hover:bg-blue-100'
+                        }`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           {activeCountdownTasks.length > 0 && (
             <div className="space-y-1.5">
               {activeCountdownTasks.map(({ task, evaluation }) => (

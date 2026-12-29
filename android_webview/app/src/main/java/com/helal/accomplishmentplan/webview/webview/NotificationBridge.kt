@@ -21,7 +21,7 @@ import org.json.JSONObject
 
 /**
  * Native JavaScript bridge allowing the embedded Accomplishment Plan DB Web App
- * to display Android system notifications for Advance Settlement reminders
+ * to display and dismiss Android system notifications for Advance Settlement reminders
  * without requiring paid push infrastructure or exposing sensitive permissions.
  */
 class NotificationBridge(
@@ -35,6 +35,9 @@ class NotificationBridge(
         const val CHANNEL_ID = "advance_settlement_reminders"
         private const val JS_PREFS_NAME = "apdb_notif_prefs"
         private const val KEY_PERMISSION_REQUESTED = "post_notifications_requested"
+        private const val KEY_ACTIVE_IDS = "active_settlement_notif_ids"
+
+        fun notificationIdForTask(taskId: String): Int = ("apdb_adv_$taskId").hashCode()
     }
 
     init {
@@ -61,53 +64,56 @@ class NotificationBridge(
         }
     }
 
+    private fun getPrefs() = context.getSharedPreferences(JS_PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun trackActiveNotificationId(notificationId: Int) {
+        val prefs = getPrefs()
+        val updated = prefs.getStringSet(KEY_ACTIVE_IDS, emptySet())?.toMutableSet() ?: mutableSetOf()
+        updated.add(notificationId.toString())
+        prefs.edit().putStringSet(KEY_ACTIVE_IDS, updated).apply()
+    }
+
+    private fun removeTrackedNotificationId(notificationId: Int) {
+        val prefs = getPrefs()
+        val current = prefs.getStringSet(KEY_ACTIVE_IDS, emptySet()) ?: return
+        if (!current.contains(notificationId.toString())) return
+        val updated = current.toMutableSet()
+        updated.remove(notificationId.toString())
+        prefs.edit().putStringSet(KEY_ACTIVE_IDS, updated).apply()
+    }
+
     @JavascriptInterface
     fun isSupported(): Boolean = true
 
     @JavascriptInterface
     fun getPermissionStatus(): String {
-        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
-            // On Android 13+ before first prompt, distinguish "default" vs "denied"
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val granted = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) == PackageManager.PERMISSION_GRANTED
-                if (!granted) {
-                    val requested = context.getSharedPreferences(JS_PREFS_NAME, Context.MODE_PRIVATE)
-                        .getBoolean(KEY_PERMISSION_REQUESTED, false)
-                    return if (requested) "denied" else "default"
-                }
-            }
-            return "denied"
-        }
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
-                val requested = context.getSharedPreferences(JS_PREFS_NAME, Context.MODE_PRIVATE)
-                    .getBoolean(KEY_PERMISSION_REQUESTED, false)
+                val requested = getPrefs().getBoolean(KEY_PERMISSION_REQUESTED, false)
                 return if (requested) "denied" else "default"
             }
         }
 
-        return "granted"
+        return if (NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            "granted"
+        } else {
+            "denied"
+        }
     }
 
     @JavascriptInterface
     fun requestPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.getSharedPreferences(JS_PREFS_NAME, Context.MODE_PRIVATE)
+            getPrefs()
                 .edit()
                 .putBoolean(KEY_PERMISSION_REQUESTED, true)
                 .apply()
-            mainHandler.post { onRequestPermission() }
-        } else {
-            mainHandler.post { onRequestPermission() }
         }
+        mainHandler.post { onRequestPermission() }
     }
 
     @JavascriptInterface
@@ -142,6 +148,7 @@ class NotificationBridge(
                 pendingIntentFlags
             )
 
+            // Notifications are intentionally swipe-dismissable (ongoing = false) and auto-cancel on tap
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification_alert)
                 .setContentTitle(title)
@@ -153,6 +160,7 @@ class NotificationBridge(
                 .setCategory(
                     if (isUrgent) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER
                 )
+                .setOngoing(false)
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(false)
                 .setContentIntent(pendingIntent)
@@ -163,8 +171,51 @@ class NotificationBridge(
                 builder.setColor(Color.parseColor("#1976D2"))
             }
 
-            val notificationId = ("apdb_adv_$taskId").hashCode()
+            val notificationId = notificationIdForTask(taskId)
             NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+            trackActiveNotificationId(notificationId)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Dismisses a single task's native Android notification from the notification shade.
+     */
+    @JavascriptInterface
+    fun dismissNotification(taskId: String): Boolean {
+        if (taskId.isBlank()) return false
+        return try {
+            val notificationId = notificationIdForTask(taskId)
+            NotificationManagerCompat.from(context).cancel(notificationId)
+            removeTrackedNotificationId(notificationId)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Dismisses all active Advance Settlement native notifications posted on this channel.
+     */
+    @JavascriptInterface
+    fun dismissAllNotifications(): Boolean {
+        return try {
+            val managerCompat = NotificationManagerCompat.from(context)
+            val systemManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && systemManager != null) {
+                systemManager.activeNotifications
+                    .filter { it.notification.channelId == CHANNEL_ID }
+                    .forEach { managerCompat.cancel(it.id) }
+            }
+
+            val prefs = getPrefs()
+            val trackedIds = prefs.getStringSet(KEY_ACTIVE_IDS, emptySet()).orEmpty()
+            trackedIds.forEach { rawId ->
+                rawId.toIntOrNull()?.let { managerCompat.cancel(it) }
+            }
+            prefs.edit().remove(KEY_ACTIVE_IDS).apply()
             true
         } catch (_: Throwable) {
             false

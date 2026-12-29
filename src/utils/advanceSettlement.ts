@@ -13,6 +13,7 @@ export const ADVANCE_SETTLEMENT_MESSAGE =
 
 export const ADVANCE_DONE_STATUS_KEY = 'advance done';
 export const PAYMENT_APPROVAL_READY_STATUS_KEY = 'payment approval ready';
+export const FINAL_DONE_STATUS_KEY = 'done';
 
 export const ADVANCE_DANGER_DAY_THRESHOLD = 5;
 export const ADVANCE_OVERDUE_DAY_THRESHOLD = 10;
@@ -90,13 +91,47 @@ export function isPaymentApprovalReadyStatus(statusName: string | undefined | nu
 }
 
 /**
- * Eligible statuses for Advance Settlement tracking, Task Card display, and reminders.
- * Any other status (e.g., Done, Done from HOD, WO Done, Cancelled, No Need, Draft Ready, etc.)
- * is ineligible and stops reminders immediately.
+ * Returns true ONLY for the final `Done` status (case/whitespace-insensitive).
+ * Non-Done statuses such as `Done from HOD`, `WO Done`, `Cancelled`, `No Need`,
+ * and all intermediate workflow statuses return false.
+ */
+export function isFinalDoneStatus(statusName: string | undefined | null): boolean {
+  return normalizeAdvanceStatusKey(statusName) === FINAL_DONE_STATUS_KEY;
+}
+
+/**
+ * Returns true for statuses where legacy missing-date tracking applies even before
+ * an `advanceDoneAt` timestamp exists (`Advance Done` and `Payment Approval Ready`).
+ * For full task eligibility (continuing through all intermediate statuses until final
+ * `Done`), use `isAdvanceSettlementEligibleTask`.
  */
 export function isAdvanceSettlementEligibleStatus(statusName: string | undefined | null): boolean {
   const key = normalizeAdvanceStatusKey(statusName);
   return key === ADVANCE_DONE_STATUS_KEY || key === PAYMENT_APPROVAL_READY_STATUS_KEY;
+}
+
+/**
+ * Determines whether a task should be tracked by the Advance Settlement Tracker.
+ *
+ * Lifecycle rules:
+ * - Once a task reaches the final `Done` status, tracking and notifications stop immediately.
+ * - Any non-`Done` task with a valid permanent `advanceDoneAt` timestamp continues tracking
+ *   and receiving reminders across `Payment Approval Ready` and all subsequent intermediate
+ *   statuses without resetting `advanceDoneAt`.
+ * - Legacy tasks without `advanceDoneAt` are flagged only when in `Advance Done` or
+ *   `Payment Approval Ready` so unrelated never-advanced tasks are not misclassified.
+ */
+export function isAdvanceSettlementEligibleTask(task: {
+  status?: string | null;
+  advanceDoneAt?: unknown;
+}): boolean {
+  if (isFinalDoneStatus(task.status)) {
+    return false;
+  }
+  if (parseAdvanceDoneTimestampMillis(task.advanceDoneAt) !== null) {
+    return true;
+  }
+  return isAdvanceSettlementEligibleStatus(task.status);
 }
 
 /**
@@ -196,6 +231,35 @@ export function getDhakaDateKey(epochMs: number): string {
 }
 
 /**
+ * Returns the Asia/Dhaka calendar month key in `YYYY-MM` format (e.g., `2026-12`, `2027-01`).
+ */
+export function getDhakaMonthKey(epochMs: number): string {
+  const { year, month } = getDhakaCalendarParts(epochMs);
+  return `${year}-${pad2(month)}`;
+}
+
+/**
+ * Formats an Asia/Dhaka month key (`YYYY-MM`) as `MMM YYYY` (e.g., `Dec 2026`, `Jan 2027`).
+ */
+export function formatDhakaMonthLabel(monthKey: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec((monthKey || '').trim());
+  if (!match) return monthKey || '';
+  const year = Number(match[1]);
+  const monthIdx = Number(match[2]) - 1;
+  const label = SHORT_MONTHS[monthIdx];
+  if (!label || !Number.isFinite(year)) return monthKey;
+  return `${label} ${year}`;
+}
+
+/**
+ * Returns true if `epochMs` falls inside the given `YYYY-MM` Asia/Dhaka calendar month.
+ */
+export function isTimestampInDhakaMonth(epochMs: number, monthKey: string): boolean {
+  if (!Number.isFinite(epochMs) || epochMs <= 0 || !monthKey) return false;
+  return getDhakaMonthKey(epochMs) === monthKey;
+}
+
+/**
  * Formats an epoch millisecond timestamp as `DD MMM YYYY` in Asia/Dhaka timezone
  * (e.g., `19 Dec 2026`).
  */
@@ -258,12 +322,13 @@ export function getMsUntilNextDhakaMidnight(nowMs: number = Date.now()): number 
  * Evaluates a task's Advance Settlement status dynamically at `nowMs`.
  * Strictly inspects ONLY `status` and `advanceDoneAt` — never invents a date from
  * `createdAt`, `updatedAt`, or `expectedDate`.
+ * Continues tracking through all intermediate statuses until final `Done`.
  */
 export function evaluateAdvanceSettlement(
   task: { status?: string | null; advanceDoneAt?: unknown },
   nowMs: number = Date.now()
 ): AdvanceSettlementEvaluation {
-  const isEligible = isAdvanceSettlementEligibleStatus(task.status);
+  const isEligible = isAdvanceSettlementEligibleTask(task);
   if (!isEligible) {
     return {
       isEligible: false,

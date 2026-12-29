@@ -81,7 +81,7 @@ class MainActivityRobolectricTest {
     }
 
     @Test
-    fun `notification bridge registers cleanly and handles permission status safely`() {
+    fun `notification bridge registers cleanly and handles permission status and dismissal safely`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val bridge = NotificationBridge(
             context = context,
@@ -90,6 +90,10 @@ class MainActivityRobolectricTest {
         assertTrue(bridge.isSupported())
         val status = bridge.getPermissionStatus()
         assertTrue(status in setOf("granted", "denied", "default"))
+
+        assertFalse(bridge.dismissNotification(""))
+        assertTrue(bridge.dismissNotification("task-123"))
+        assertTrue(bridge.dismissAllNotifications())
 
         val webView = WebView(context)
         WebViewConfigurator.configure(webView, notificationBridge = bridge)

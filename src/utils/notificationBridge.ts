@@ -18,6 +18,8 @@ export interface AndroidNotificationBridgeAPI {
   getPermissionStatus?: () => string;
   requestPermission?: () => void;
   showNotification?: (payloadJson: string) => boolean;
+  dismissNotification?: (taskId: string) => boolean;
+  dismissAllNotifications?: () => boolean;
 }
 
 export interface SystemNotificationPayload {
@@ -37,6 +39,8 @@ declare global {
     AndroidNotificationBridge?: AndroidNotificationBridgeAPI;
   }
 }
+
+const activeBrowserNotifications = new Map<string, Notification>();
 
 export function isRunningInAndroidWebView(): boolean {
   if (typeof window === 'undefined') return false;
@@ -199,12 +203,28 @@ export function dispatchSystemNotification(payload: SystemNotificationPayload): 
   }
 
   try {
+    const previous = activeBrowserNotifications.get(payload.id);
+    if (previous) {
+      try {
+        previous.close();
+      } catch {
+        // Ignore close errors on already-dismissed notifications
+      }
+      activeBrowserNotifications.delete(payload.id);
+    }
+
     const notification = new window.Notification(payload.title, {
       body,
       tag: `apdb-adv-${payload.id}`,
       requireInteraction: payload.urgent || payload.overdue,
       renotify: payload.urgent || payload.overdue,
     } as NotificationOptions);
+    activeBrowserNotifications.set(payload.id, notification);
+    notification.onclose = () => {
+      if (activeBrowserNotifications.get(payload.id) === notification) {
+        activeBrowserNotifications.delete(payload.id);
+      }
+    };
     notification.onclick = () => {
       try {
         window.focus();
@@ -218,4 +238,68 @@ export function dispatchSystemNotification(payload: SystemNotificationPayload): 
     // Some mobile browsers expose window.Notification but disallow direct construction
     return false;
   }
+}
+
+/**
+ * Dismisses a single task's native/browser system notification if supported.
+ * Never throws and degrades cleanly on older Android WebView APKs.
+ */
+export function dismissSystemNotification(taskId: string): boolean {
+  if (!taskId) return false;
+
+  const androidBridge = getAndroidBridge();
+  if (androidBridge) {
+    if (typeof androidBridge.dismissNotification !== 'function') return false;
+    try {
+      return Boolean(androidBridge.dismissNotification(taskId));
+    } catch {
+      return false;
+    }
+  }
+
+  if (isRunningInAndroidWebView()) {
+    return false;
+  }
+
+  const notification = activeBrowserNotifications.get(taskId);
+  if (!notification) return false;
+  activeBrowserNotifications.delete(taskId);
+  try {
+    notification.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Dismisses all currently displayed Advance Settlement native/browser notifications.
+ * Never throws and degrades cleanly on older Android WebView APKs.
+ */
+export function dismissAllSystemNotifications(): boolean {
+  const androidBridge = getAndroidBridge();
+  if (androidBridge) {
+    if (typeof androidBridge.dismissAllNotifications !== 'function') return false;
+    try {
+      return Boolean(androidBridge.dismissAllNotifications());
+    } catch {
+      return false;
+    }
+  }
+
+  if (isRunningInAndroidWebView()) {
+    return false;
+  }
+
+  let closedAny = false;
+  for (const notification of activeBrowserNotifications.values()) {
+    try {
+      notification.close();
+      closedAny = true;
+    } catch {
+      // Ignore close errors
+    }
+  }
+  activeBrowserNotifications.clear();
+  return closedAny;
 }

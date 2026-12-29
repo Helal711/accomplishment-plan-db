@@ -128,7 +128,7 @@ export const TaskCard: React.FC<TaskCardProps> = ({
         )}
       </div>
 
-      {/* Advance Settlement Countdown / Danger Indicator (Advance Done & Payment Approval Ready only) */}
+      {/* Advance Settlement Countdown / Danger Indicator (active from Advance Done until final Done) */}
       {settlementInfo?.isEligible && (
         <div
           data-testid={`task-advance-settlement-${task.id}`}
