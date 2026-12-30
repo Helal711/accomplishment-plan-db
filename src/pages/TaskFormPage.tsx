@@ -16,6 +16,7 @@ import {
   Check,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useFirestoreData } from '../context/FirestoreDataContext';
 import { getDataRepository } from '../data/repository';
 import {
   TaskItem,
@@ -79,6 +80,8 @@ export const TaskFormPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { currentUser } = useAuth();
+  const sharedData = useFirestoreData();
+  const currentUid = currentUser?.uid ?? null;
   const repo = useMemo(() => getDataRepository(), []);
 
   const isNew = !taskId || taskId === 'new';
@@ -147,10 +150,13 @@ export const TaskFormPage: React.FC = () => {
   const [confirmingDoneUpdate, setConfirmingDoneUpdate] = useState(false);
   const [doneUpdateError, setDoneUpdateError] = useState<string | null>(null);
 
-  // Subscriptions
-  const [accounts, setAccounts] = useState<AccountItem[]>([]);
-  const [statuses, setStatuses] = useState<StatusItem[]>([]);
-  const [categories, setCategories] = useState<CategoryItem[]>([]);
+  // Desktop-only subscriptions (Web/Android WebView reuses shared FirestoreDataContext)
+  const [localAccounts, setLocalAccounts] = useState<AccountItem[]>([]);
+  const [localStatuses, setLocalStatuses] = useState<StatusItem[]>([]);
+  const [localCategories, setLocalCategories] = useState<CategoryItem[]>([]);
+  const accounts = sharedData.enabled ? sharedData.accounts : localAccounts;
+  const statuses = sharedData.enabled ? sharedData.statuses : localStatuses;
+  const categories = sharedData.enabled ? sharedData.categories : localCategories;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
@@ -185,60 +191,90 @@ export const TaskFormPage: React.FC = () => {
 
   // Auto-calculate next serial number for new task if not passed
   useEffect(() => {
-    if (isNew && currentUser) {
-      repo.getNextTaskNumber(currentUser.uid, monthYear).then((nextNum) => {
-        setTaskNumber(nextNum);
-      });
+    if (isNew && currentUid) {
+      let active = true;
+      repo
+        .getNextTaskNumber(currentUid, monthYear)
+        .then((nextNum) => {
+          if (active) setTaskNumber(nextNum);
+        })
+        .catch((err) => {
+          console.warn('[TaskFormPage] Failed to load next task number preview:', err);
+        });
+      return () => {
+        active = false;
+      };
     }
-  }, [isNew, currentUser, monthYear, repo]);
+  }, [isNew, currentUid, monthYear, repo]);
 
-  // Fallback load from repository when opening an existing task URL directly (without router state)
+  const hydratedTaskIdRef = useRef<string | null>(null);
+
+  // Fallback load from shared cache first (0 reads), then repository on direct URL loads
   useEffect(() => {
-    if (isNew || initialTask || !taskId || !currentUser) return;
+    if (isNew || initialTask || !taskId || !currentUid) return;
+    if (hydratedTaskIdRef.current === taskId) return;
     let active = true;
-    repo.getTaskById(currentUser.uid, taskId)
+
+    const applyFetchedTask = (fetched: TaskItem) => {
+      hydratedTaskIdRef.current = taskId;
+      const initPurchase = initPurchaseAmountState(fetched);
+      const cleanedAmount = fetched.amount ? fetched.amount.replace(/\s*TK/i, '') : '';
+      const sanitizedItems = sanitizeSavedItemDetailRows(fetched.itemsDetails);
+      setDescription(fetched.description || '');
+      setAmount(cleanedAmount);
+      setPurchaseState(initPurchase);
+      setSupplierName(fetched.supplierName || '');
+      setPriority(fetched.priority || 'High');
+      setUnit(fetched.unit || 'Unit-1');
+      setPaymentMode(fetched.paymentMode || 'Cash');
+      setExpectedDate(fetched.expectedDate || '');
+      setAccountName(fetched.accountName || 'M_Supply expenses(Other)');
+      setAccountCode(fetched.accountCode || '4532154');
+      setStatus(fetched.status || 'Draft Ready');
+      setCategory(fetched.category || 'Materials');
+      setRemarks(fetched.remarks || '');
+      setMonthYear(fetched.monthYear || initialMonth);
+      setTaskNumber(fetched.taskNumber || 1);
+      setReadOnlyAdvanceDoneAt(fetched.advanceDoneAt);
+      setItemsDetailsRows(initEditableItemDetailRows(sanitizedItems));
+      setOriginalSnapshot(
+        normalizeEditableTaskSnapshot({
+          description: fetched.description || '',
+          amount: cleanedAmount,
+          unitPrice: initPurchase.unitPrice,
+          totalQuantity: initPurchase.totalQuantity,
+          purchasedAmount: initPurchase.purchasedAmount,
+          supplierName: fetched.supplierName || '',
+          priority: fetched.priority || 'High',
+          unit: fetched.unit || 'Unit-1',
+          paymentMode: fetched.paymentMode || 'Cash',
+          expectedDate: fetched.expectedDate || '',
+          accountName: fetched.accountName || 'M_Supply expenses(Other)',
+          accountCode: fetched.accountCode || '4532154',
+          category: fetched.category || 'Materials',
+          status: fetched.status || 'Draft Ready',
+          remarks: fetched.remarks || '',
+          itemsDetailsJson: serializeItemDetailsForSnapshot(sanitizedItems),
+        })
+      );
+    };
+
+    if (sharedData.enabled) {
+      const cachedTask = sharedData.allTasks.find((t) => t.id === taskId);
+      if (cachedTask) {
+        applyFetchedTask(cachedTask);
+        return;
+      }
+      // Wait for shared listener's initial snapshot before issuing a single getDoc fallback
+      if (sharedData.loadingTasks) {
+        return;
+      }
+    }
+
+    repo.getTaskById(currentUid, taskId)
       .then((fetched) => {
         if (!active || !fetched) return;
-        const initPurchase = initPurchaseAmountState(fetched);
-        const cleanedAmount = fetched.amount ? fetched.amount.replace(/\s*TK/i, '') : '';
-        const sanitizedItems = sanitizeSavedItemDetailRows(fetched.itemsDetails);
-        setDescription(fetched.description || '');
-        setAmount(cleanedAmount);
-        setPurchaseState(initPurchase);
-        setSupplierName(fetched.supplierName || '');
-        setPriority(fetched.priority || 'High');
-        setUnit(fetched.unit || 'Unit-1');
-        setPaymentMode(fetched.paymentMode || 'Cash');
-        setExpectedDate(fetched.expectedDate || '');
-        setAccountName(fetched.accountName || 'M_Supply expenses(Other)');
-        setAccountCode(fetched.accountCode || '4532154');
-        setStatus(fetched.status || 'Draft Ready');
-        setCategory(fetched.category || 'Materials');
-        setRemarks(fetched.remarks || '');
-        setMonthYear(fetched.monthYear || initialMonth);
-        setTaskNumber(fetched.taskNumber || 1);
-        setReadOnlyAdvanceDoneAt(fetched.advanceDoneAt);
-        setItemsDetailsRows(initEditableItemDetailRows(sanitizedItems));
-        setOriginalSnapshot(
-          normalizeEditableTaskSnapshot({
-            description: fetched.description || '',
-            amount: cleanedAmount,
-            unitPrice: initPurchase.unitPrice,
-            totalQuantity: initPurchase.totalQuantity,
-            purchasedAmount: initPurchase.purchasedAmount,
-            supplierName: fetched.supplierName || '',
-            priority: fetched.priority || 'High',
-            unit: fetched.unit || 'Unit-1',
-            paymentMode: fetched.paymentMode || 'Cash',
-            expectedDate: fetched.expectedDate || '',
-            accountName: fetched.accountName || 'M_Supply expenses(Other)',
-            accountCode: fetched.accountCode || '4532154',
-            category: fetched.category || 'Materials',
-            status: fetched.status || 'Draft Ready',
-            remarks: fetched.remarks || '',
-            itemsDetailsJson: serializeItemDetailsForSnapshot(sanitizedItems),
-          })
-        );
+        applyFetchedTask(fetched);
       })
       .catch((err) => {
         console.error('Failed to load task details:', err);
@@ -246,19 +282,19 @@ export const TaskFormPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [isNew, initialTask, taskId, currentUser, initialMonth]);
+  }, [isNew, initialTask, taskId, currentUid, initialMonth, repo, sharedData.enabled, sharedData.loadingTasks, sharedData.allTasks]);
 
   useEffect(() => {
-    if (!currentUser) return;
-    const unsubAccounts = repo.subscribeAccounts(currentUser.uid, setAccounts);
-    const unsubStatuses = repo.subscribeStatuses(currentUser.uid, setStatuses);
-    const unsubCategories = repo.subscribeCategories(currentUser.uid, setCategories);
+    if (sharedData.enabled || !currentUid) return;
+    const unsubAccounts = repo.subscribeAccounts(currentUid, setLocalAccounts);
+    const unsubStatuses = repo.subscribeStatuses(currentUid, setLocalStatuses);
+    const unsubCategories = repo.subscribeCategories(currentUid, setLocalCategories);
     return () => {
       unsubAccounts();
       unsubStatuses();
       unsubCategories();
     };
-  }, [currentUser, repo]);
+  }, [sharedData.enabled, currentUid, repo]);
 
   // Combine accounts
   const combinedAccounts = useMemo(() => {

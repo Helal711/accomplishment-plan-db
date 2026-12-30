@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Inbox } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useFirestoreData } from '../context/FirestoreDataContext';
 import { getDataRepository } from '../data/repository';
 import { TaskItem, AccountItem, StatusItem, CategoryItem, DEFAULT_STATUSES, DEFAULT_MONTHS } from '../types';
 import { AppHeader, filterVisibleDashboardStatusCounts } from '../components/AppHeader';
@@ -58,6 +59,7 @@ function buildAvailableMonths(uid: string | undefined | null, activeMonth: strin
 
 export const DashboardPage: React.FC = () => {
   const { currentUser } = useAuth();
+  const sharedData = useFirestoreData();
   const {
     isDesktop,
     snapshot: syncSnapshot,
@@ -74,13 +76,20 @@ export const DashboardPage: React.FC = () => {
   const [availableMonths, setAvailableMonths] = useState<string[]>(() =>
     buildAvailableMonths(currentUser?.uid, getSavedMonthForUser(currentUser?.uid))
   );
-  const [tasks, setTasks] = useState<TaskItem[]>([]);
-  const [accounts, setAccounts] = useState<AccountItem[]>([]);
-  const [statuses, setStatuses] = useState<StatusItem[]>([]);
-  const [categories, setCategories] = useState<CategoryItem[]>([]);
+  const [localTasks, setLocalTasks] = useState<TaskItem[]>([]);
+  const [localAccounts, setLocalAccounts] = useState<AccountItem[]>([]);
+  const [localStatuses, setLocalStatuses] = useState<StatusItem[]>([]);
+  const [localCategories, setLocalCategories] = useState<CategoryItem[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedStatus, setSelectedStatus] = useState<string | null>(null);
-  const [loadingTasks, setLoadingTasks] = useState<boolean>(true);
+  const [localLoadingTasks, setLocalLoadingTasks] = useState<boolean>(true);
+
+  const tasks = sharedData.enabled ? sharedData.allTasks : localTasks;
+  const accounts = sharedData.enabled ? sharedData.accounts : localAccounts;
+  const statuses = sharedData.enabled ? sharedData.statuses : localStatuses;
+  const categories = sharedData.enabled ? sharedData.categories : localCategories;
+  const loadingTasks = sharedData.enabled ? sharedData.loadingTasks : localLoadingTasks;
+  const currentUid = currentUser?.uid ?? null;
 
   // Modals state
   const [showMonthModal, setShowMonthModal] = useState<boolean>(false);
@@ -112,71 +121,71 @@ export const DashboardPage: React.FC = () => {
 
   // Restore user-scoped month preference or reset when logged out/switched
   useEffect(() => {
-    if (!currentUser) {
-      setTasks([]);
-      setAccounts([]);
-      setStatuses([]);
-      setCategories([]);
+    if (!currentUid) {
+      setLocalTasks([]);
+      setLocalAccounts([]);
+      setLocalStatuses([]);
+      setLocalCategories([]);
       setSearchQuery('');
       setSelectedStatus(null);
-      setLoadingTasks(false);
+      setLocalLoadingTasks(false);
       const fallbackMonth = DEFAULT_DASHBOARD_MONTH;
       setSelectedMonth(fallbackMonth);
       setAvailableMonths(buildAvailableMonths(null, fallbackMonth));
       return;
     }
 
-    const restoredMonth = getSavedMonthForUser(currentUser.uid);
+    const restoredMonth = getSavedMonthForUser(currentUid);
     setSelectedMonth(restoredMonth);
     setSelectedStatus(null);
-    setAvailableMonths(buildAvailableMonths(currentUser.uid, restoredMonth));
-  }, [currentUser?.uid]);
+    setAvailableMonths(buildAvailableMonths(currentUid, restoredMonth));
+  }, [currentUid]);
 
-  // Subscribe to tasks for current user and month
+  // Desktop-only direct repository subscriptions (Web/Android WebView uses shared FirestoreDataContext)
   useEffect(() => {
-    if (!currentUser) return;
-    setLoadingTasks(true);
+    if (sharedData.enabled || !currentUid) return;
+    setLocalLoadingTasks(true);
     const unsubscribe = repo.subscribeTasks(
-      currentUser.uid,
+      currentUid,
       selectedMonth,
       (fetchedTasks) => {
-        setTasks(fetchedTasks);
-        setLoadingTasks(false);
+        setLocalTasks(fetchedTasks);
+        setLocalLoadingTasks(false);
       },
       (err) => {
         console.error('Failed to subscribe to tasks:', err);
-        setLoadingTasks(false);
+        setLocalLoadingTasks(false);
       }
     );
     return () => unsubscribe();
-  }, [currentUser, selectedMonth, repo]);
+  }, [sharedData.enabled, currentUid, selectedMonth, repo]);
 
-  // Subscribe to accounts
+  // Desktop-only accounts subscription
   useEffect(() => {
-    if (!currentUser) return;
-    const unsubscribe = repo.subscribeAccounts(currentUser.uid, (items) => {
-      setAccounts(items);
+    if (sharedData.enabled || !currentUid) return;
+    const unsubscribe = repo.subscribeAccounts(currentUid, (items) => {
+      setLocalAccounts(items);
     });
     return () => unsubscribe();
-  }, [currentUser, repo]);
+  }, [sharedData.enabled, currentUid, repo]);
 
-  // Subscribe to custom statuses
+  // Desktop-only custom statuses subscription
   useEffect(() => {
-    if (!currentUser) return;
-    const unsubscribe = repo.subscribeStatuses(currentUser.uid, (items) => {
-      setStatuses(items);
+    if (sharedData.enabled || !currentUid) return;
+    const unsubscribe = repo.subscribeStatuses(currentUid, (items) => {
+      setLocalStatuses(items);
     });
     return () => unsubscribe();
-  }, [currentUser, repo]);
+  }, [sharedData.enabled, currentUid, repo]);
 
-  // Subscribe to categories
+  // Desktop-only categories subscription
   useEffect(() => {
-    if (!currentUser) return;
-    const unsubscribe = repo.subscribeCategories(currentUser.uid, (items) => {
-      setCategories(items);
+    if (sharedData.enabled || !currentUid) return;
+    const unsubscribe = repo.subscribeCategories(currentUid, (items) => {
+      setLocalCategories(items);
     });
     return () => unsubscribe();
-  }, [currentUser, repo]);
+  }, [sharedData.enabled, currentUid, repo]);
 
   // Combined selectable status names (preserving order, case-insensitive deduplication, excluding removed options)
   const availableStatusNames = useMemo(() => {

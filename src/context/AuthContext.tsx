@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, ReactNode, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, ReactNode, useCallback, useRef } from 'react';
 import {
   User,
   signInWithEmailAndPassword,
@@ -53,6 +53,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [isOfflineSession, setIsOfflineSession] = useState<boolean>(false);
+  const isOfflineSessionRef = useRef<boolean>(false);
+  isOfflineSessionRef.current = isOfflineSession;
   const [offlineEligibility, setOfflineEligibility] =
     useState<DesktopSessionUnlockResult | null>(null);
 
@@ -89,8 +91,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setIsOfflineSession(false);
         setLoading(false);
 
-        // Initialize user master tables (accounts, statuses, sample tasks) if online
-        if (typeof navigator === 'undefined' || navigator.onLine) {
+        // Only run eager workspace init on Electron Desktop; Web/Android WebView initializes
+        // via FirestoreDataContext after confirming empty server snapshots (saves ~180 reads/load).
+        if (api && (typeof navigator === 'undefined' || navigator.onLine)) {
           try {
             await initializeUserWorkspace(user.uid);
           } catch (err) {
@@ -98,7 +101,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           }
         }
       } else {
-        setCurrentUser((prev) => (isOfflineSession ? prev : null));
+        setCurrentUser((prev) => (isOfflineSessionRef.current ? prev : null));
         if (api) {
           await refreshOfflineEligibility();
         }
@@ -107,7 +110,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     });
 
     return () => unsubscribe();
-  }, [isOfflineSession, refreshOfflineEligibility]);
+  }, [refreshOfflineEligibility]);
 
   const loginWithEmail = async (email: string, pass: string) => {
     try {

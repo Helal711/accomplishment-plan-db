@@ -2,6 +2,7 @@ import React from 'react';
 import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { SyncProvider } from './context/SyncContext';
+import { FirestoreDataProvider } from './context/FirestoreDataContext';
 import { AdvanceSettlementProvider } from './context/AdvanceSettlementContext';
 import { AdvanceSettlementToastStack } from './components/AdvanceSettlementAlerts';
 import { AuthPage } from './pages/AuthPage';
@@ -47,8 +48,9 @@ export const App: React.FC = () => {
   return (
     <AuthProvider>
       <SyncProvider>
-        <AdvanceSettlementProvider>
-          <HashRouter>
+        <FirestoreDataProvider>
+          <AdvanceSettlementProvider>
+            <HashRouter>
             <Routes>
               <Route
                 path="/auth"
@@ -86,7 +88,8 @@ export const App: React.FC = () => {
             </Routes>
             <AdvanceSettlementToastStack />
           </HashRouter>
-        </AdvanceSettlementProvider>
+          </AdvanceSettlementProvider>
+        </FirestoreDataProvider>
       </SyncProvider>
     </AuthProvider>
   );

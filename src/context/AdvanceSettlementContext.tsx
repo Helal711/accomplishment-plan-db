@@ -9,8 +9,8 @@ import React, {
   ReactNode,
 } from 'react';
 import { useAuth } from './AuthContext';
+import { useFirestoreData } from './FirestoreDataContext';
 import { isDesktopApp } from '../data/electronBridge';
-import { subscribeToAdvanceSettlementTasks } from '../firebase/db';
 import { TaskItem } from '../types';
 import {
   ADVANCE_SETTLEMENT_MESSAGE,
@@ -123,6 +123,7 @@ const MAX_VISIBLE_TOASTS = 5;
 
 export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { currentUser } = useAuth();
+  const sharedData = useFirestoreData();
   const isEnabled = !isDesktopApp();
   const activeUid = isEnabled ? currentUser?.uid || null : null;
 
@@ -296,72 +297,69 @@ export const AdvanceSettlementProvider: React.FC<{ children: ReactNode }> = ({ c
     };
   }, [isEnabled]);
 
-  // Subscribe strictly to authenticated user's tracked Advance Settlement tasks across all months
-  // (continues through all intermediate statuses until final `Done`) and purge history for Done tasks
+  // Reuse shared FirestoreDataContext Tasks snapshot (eliminates duplicate Tasks listener)
+  // and purge local notification history whenever tasks reach final `Done` or disappear.
   useEffect(() => {
-    if (!activeUid) return;
+    if (!activeUid || !sharedData.enabled || sharedData.dataUid !== activeUid) return;
+    if (sharedData.tasksVersion === 0) return;
 
-    const unsubscribe = subscribeToAdvanceSettlementTasks(
-      activeUid,
-      (tasks) => {
-        const prevIds = prevEligibleIdsRef.current;
-        const nextIds = new Set(tasks.map((t) => t.id));
-        const departedIds: string[] = [];
-        for (const prevId of prevIds) {
-          if (!nextIds.has(prevId)) {
-            departedIds.push(prevId);
-          }
-        }
-        prevEligibleIdsRef.current = nextIds;
-        latestTasksRef.current = tasks;
-        setRawEligibleTasks(tasks);
+    const tasks = sharedData.eligibleSettlementTasks;
+    const prevIds = prevEligibleIdsRef.current;
+    const nextIds = new Set(tasks.map((t) => t.id));
+    const departedIds: string[] = [];
+    for (const prevId of prevIds) {
+      if (!nextIds.has(prevId)) {
+        departedIds.push(prevId);
+      }
+    }
+    prevEligibleIdsRef.current = nextIds;
+    latestTasksRef.current = tasks;
+    setRawEligibleTasks(tasks);
 
-        if (departedIds.length > 0) {
-          cleanupCompletedTasks(departedIds, { broadcast: true, forceSystemCancel: true });
-        }
-      },
-      (err) => {
-        console.warn('[AdvanceSettlement] Listener error:', err.message);
-      },
-      ({ doneTaskIds, fromCache }) => {
-        const storage = getSafeLocalStorage();
-        const storedHistory = loadAllNotificationHistory(activeUid, storage);
-        const storedDispatch = loadDispatchMap(activeUid, storage);
-        const trackedLocalIds = collectTrackedLocalTaskIds(storedHistory, storedDispatch);
-        const trackedLocalSet = new Set(trackedLocalIds);
+    if (departedIds.length > 0) {
+      cleanupCompletedTasks(departedIds, { broadcast: true, forceSystemCancel: true });
+    }
 
-        const idsToClean = new Set<string>();
+    const storage = getSafeLocalStorage();
+    const storedHistory = loadAllNotificationHistory(activeUid, storage);
+    const storedDispatch = loadDispatchMap(activeUid, storage);
+    const trackedLocalIds = collectTrackedLocalTaskIds(storedHistory, storedDispatch);
+    const trackedLocalSet = new Set(trackedLocalIds);
 
-        // 1. Always purge final-Done tasks that still have local history, dispatch state, or active toast
-        for (const doneId of doneTaskIds) {
-          if (
-            trackedLocalSet.has(doneId) ||
-            activeToastsRef.current.some((alert) => alert.taskId === doneId)
-          ) {
-            idsToClean.add(doneId);
-          }
-        }
+    const idsToClean = new Set<string>();
 
-        // 2. When snapshot is authoritative (not offline cache), also purge deleted/reassigned orphan IDs
-        if (!fromCache) {
-          const currentEligibleIds = new Set(latestTasksRef.current.map((t) => t.id));
-          for (const localId of trackedLocalIds) {
-            if (!currentEligibleIds.has(localId)) {
-              idsToClean.add(localId);
-            }
-          }
-        }
+    // 1. Always purge final-Done tasks that still have local history, dispatch state, or active toast
+    for (const doneId of sharedData.doneTaskIds) {
+      if (
+        trackedLocalSet.has(doneId) ||
+        activeToastsRef.current.some((alert) => alert.taskId === doneId)
+      ) {
+        idsToClean.add(doneId);
+      }
+    }
 
-        if (idsToClean.size > 0) {
-          cleanupCompletedTasks(Array.from(idsToClean), { broadcast: true, forceSystemCancel: true });
+    // 2. When snapshot is authoritative (not offline cache), also purge deleted/reassigned orphan IDs
+    if (!sharedData.tasksFromCache) {
+      for (const localId of trackedLocalIds) {
+        if (!nextIds.has(localId)) {
+          idsToClean.add(localId);
         }
       }
-    );
+    }
 
-    return () => {
-      unsubscribe();
-    };
-  }, [activeUid, cleanupCompletedTasks]);
+    if (idsToClean.size > 0) {
+      cleanupCompletedTasks(Array.from(idsToClean), { broadcast: true, forceSystemCancel: true });
+    }
+  }, [
+    activeUid,
+    sharedData.enabled,
+    sharedData.dataUid,
+    sharedData.tasksVersion,
+    sharedData.eligibleSettlementTasks,
+    sharedData.doneTaskIds,
+    sharedData.tasksFromCache,
+    cleanupCompletedTasks,
+  ]);
 
   // Schedule exact Asia/Dhaka midnight rollover so Task Card day counts and month history roll over immediately
   useEffect(() => {

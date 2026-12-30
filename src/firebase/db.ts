@@ -44,6 +44,33 @@ function logFirestoreOp(collectionName: string, operation: string, payloadOwnerU
   );
 }
 
+interface CodedFirestoreError extends Error {
+  code?: string;
+  originalName?: string;
+  cause?: unknown;
+}
+
+/**
+ * Wraps a Firebase/Firestore error while preserving its original `code`, `message`,
+ * `name`, and nested `cause` instead of rewriting unrelated errors to generic messages.
+ */
+function createPreservedFirestoreError(contextLabel: string, err: unknown): CodedFirestoreError {
+  const rawErr = err as { code?: unknown; message?: unknown; name?: unknown; cause?: unknown } | null;
+  const code = typeof rawErr?.code === 'string' && rawErr.code.trim() ? rawErr.code.trim() : undefined;
+  const rawMessage =
+    typeof rawErr?.message === 'string' && rawErr.message.trim()
+      ? rawErr.message.trim()
+      : err instanceof Error && err.message
+        ? err.message
+        : String(err || 'Unknown Firestore error');
+  const codeSuffix = code && !rawMessage.toLowerCase().includes(code.toLowerCase()) ? ` (${code})` : '';
+  const wrapped = new Error(`[${contextLabel}]: ${rawMessage}${codeSuffix}`) as CodedFirestoreError;
+  if (code) wrapped.code = code;
+  if (typeof rawErr?.name === 'string' && rawErr.name) wrapped.originalName = rawErr.name;
+  wrapped.cause = err;
+  return wrapped;
+}
+
 /**
  * Validates and sanitizes a taskNumber value.
  * Accepts only finite, positive integers (>= 1).
@@ -204,6 +231,68 @@ export function subscribeToTasks(
   );
 }
 
+export interface AllUserTasksSnapshot {
+  allTasks: TaskItem[];
+  eligibleSettlementTasks: TaskItem[];
+  doneTaskIds: string[];
+  fromCache: boolean;
+}
+
+/**
+ * Single shared listener for ALL tasks owned by the authenticated user (`where('ownerUid', '==', uid)`).
+ * Used by `FirestoreDataContext` on Web to power BOTH Dashboard (client-side month filtering)
+ * AND Advance Settlement Tracker without opening duplicate `Tasks` listeners.
+ */
+export function subscribeToAllUserTasks(
+  uid: string,
+  onUpdate: (payload: AllUserTasksSnapshot) => void,
+  onError?: (error: Error) => void
+): () => void {
+  if (!uid) {
+    onUpdate({
+      allTasks: [],
+      eligibleSettlementTasks: [],
+      doneTaskIds: [],
+      fromCache: false,
+    });
+    return () => {};
+  }
+
+  logFirestoreOp('Tasks', 'subscribe_all_user_tasks', uid);
+
+  const q = query(collection(db, 'Tasks'), where('ownerUid', '==', uid));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const allTasks: TaskItem[] = [];
+      const eligibleSettlementTasks: TaskItem[] = [];
+      const doneTaskIds: string[] = [];
+      snapshot.docs.forEach((docSnap) => {
+        const data = docSnap.data();
+        if (data.ownerUid && data.ownerUid !== uid) return;
+        const mapped = mapTaskDocumentData(docSnap.id, data, uid);
+        allTasks.push(mapped);
+        if (isFinalDoneStatus(mapped.status)) {
+          doneTaskIds.push(mapped.id);
+        } else if (isAdvanceSettlementEligibleTask(mapped)) {
+          eligibleSettlementTasks.push(mapped);
+        }
+      });
+      onUpdate({
+        allTasks: sortTasksDeterministically(allTasks),
+        eligibleSettlementTasks: sortTasksDeterministically(eligibleSettlementTasks),
+        doneTaskIds,
+        fromCache: snapshot.metadata.fromCache,
+      });
+    },
+    (err) => {
+      console.error('[Firestore Diagnostics] Error subscribing to user tasks:', err);
+      if (onError) onError(err);
+    }
+  );
+}
+
 /**
  * Subscribes strictly to the authenticated user's own Advance Settlement tracked tasks
  * across ALL months (using only the single-field `ownerUid` filter so zero composite
@@ -217,52 +306,25 @@ export function subscribeToAdvanceSettlementTasks(
   onError?: (error: Error) => void,
   onSnapshotInfo?: (info: { doneTaskIds: string[]; fromCache: boolean }) => void
 ): () => void {
-  if (!uid) {
-    onUpdate([]);
-    return () => {};
-  }
-
-  logFirestoreOp('Tasks', 'subscribe_advance_settlement', uid);
-
-  const q = query(collection(db, 'Tasks'), where('ownerUid', '==', uid));
-
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items: TaskItem[] = [];
-      const doneTaskIds: string[] = [];
-      snapshot.docs.forEach((docSnap) => {
-        const data = docSnap.data();
-        if (data.ownerUid && data.ownerUid !== uid) return;
-        const mapped = mapTaskDocumentData(docSnap.id, data, uid);
-        if (isFinalDoneStatus(mapped.status)) {
-          doneTaskIds.push(mapped.id);
-        } else if (isAdvanceSettlementEligibleTask(mapped)) {
-          items.push(mapped);
-        }
-      });
-      onUpdate(sortTasksDeterministically(items));
+  return subscribeToAllUserTasks(
+    uid,
+    ({ eligibleSettlementTasks, doneTaskIds, fromCache }) => {
+      onUpdate(eligibleSettlementTasks);
       if (onSnapshotInfo) {
-        onSnapshotInfo({
-          doneTaskIds,
-          fromCache: snapshot.metadata.fromCache,
-        });
+        onSnapshotInfo({ doneTaskIds, fromCache });
       }
     },
-    (err) => {
-      console.error('[Firestore Diagnostics] Error subscribing to Advance Settlement tasks:', err);
-      if (onError) onError(err);
-    }
+    onError
   );
 }
 
 // Subscribe to all accounts for user
 export function subscribeToAccounts(
   uid: string,
-  onUpdate: (accounts: AccountItem[]) => void
+  onUpdate: (accounts: AccountItem[], meta?: { fromCache: boolean }) => void
 ): () => void {
   if (!uid) {
-    onUpdate([]);
+    onUpdate([], { fromCache: false });
     return () => {};
   }
   logFirestoreOp('Account_List', 'subscribe', uid);
@@ -283,7 +345,7 @@ export function subscribeToAccounts(
         createdAt: d.data().createdAt,
       }));
       items.sort((a, b) => a.accountName.localeCompare(b.accountName));
-      onUpdate(items);
+      onUpdate(items, { fromCache: snapshot.metadata.fromCache });
     },
     (err) => console.error('[Firestore Diagnostics] Error subscribing to accounts:', err)
   );
@@ -292,10 +354,10 @@ export function subscribeToAccounts(
 // Subscribe to all custom statuses for user
 export function subscribeToStatuses(
   uid: string,
-  onUpdate: (statuses: StatusItem[]) => void
+  onUpdate: (statuses: StatusItem[], meta?: { fromCache: boolean }) => void
 ): () => void {
   if (!uid) {
-    onUpdate([]);
+    onUpdate([], { fromCache: false });
     return () => {};
   }
   logFirestoreOp('Status_List', 'subscribe', uid);
@@ -315,7 +377,7 @@ export function subscribeToStatuses(
         isDefault: !!d.data().isDefault,
         createdAt: d.data().createdAt,
       }));
-      onUpdate(items);
+      onUpdate(items, { fromCache: snapshot.metadata.fromCache });
     },
     (err) => console.error('[Firestore Diagnostics] Error subscribing to statuses:', err)
   );
@@ -324,10 +386,10 @@ export function subscribeToStatuses(
 // Subscribe to all categories for user
 export function subscribeToCategories(
   uid: string,
-  onUpdate: (categories: CategoryItem[]) => void
+  onUpdate: (categories: CategoryItem[], meta?: { fromCache: boolean }) => void
 ): () => void {
   if (!uid) {
-    onUpdate([]);
+    onUpdate([], { fromCache: false });
     return () => {};
   }
   logFirestoreOp('Category_List', 'subscribe', uid);
@@ -348,7 +410,7 @@ export function subscribeToCategories(
         updatedAt: d.data().updatedAt,
       }));
       items.sort((a, b) => a.categoryName.localeCompare(b.categoryName));
-      onUpdate(items);
+      onUpdate(items, { fromCache: snapshot.metadata.fromCache });
     },
     (err) => console.error('[Firestore Diagnostics] Error subscribing to categories:', err)
   );
@@ -406,46 +468,29 @@ export async function addTask(task: Omit<TaskItem, 'id'>): Promise<string> {
 
   const counterId = `${currentAuthUid}_${task.monthYear}`;
   const counterRef = doc(db, 'Month_Counters', counterId);
+  const newTaskRef = doc(collection(db, 'Tasks'));
+  const MISSING_COUNTER_SENTINEL = '__APDB_MISSING_COUNTER_BOOTSTRAP__';
 
-  // Step A: Inspect counter document state with diagnostic error capture
-  let counterSnap;
-  try {
-    counterSnap = await getDoc(counterRef);
-    console.log(`[Firestore Diagnostics] Month_Counters getDoc success. exists: ${counterSnap.exists()}`);
-  } catch (err: any) {
-    console.error(`[Firestore Diagnostics] Error reading Month_Counters/${counterId}:`, err);
-    throw new Error(`[Month_Counters read permission error]: ${err.message || 'Permission denied'}`);
-  }
-
-  // If counter document does not exist yet (first task in month or uninitialized sheet),
-  // bootstrap baseline from existing tasks once before entering the transaction.
-  let bootstrapBaseline: number | null = null;
-  if (!counterSnap.exists()) {
-    try {
-      const q = query(
-        collection(db, 'Tasks'),
-        where('ownerUid', '==', currentAuthUid),
-        where('monthYear', '==', task.monthYear)
-      );
-      const existingSnap = await getDocs(q);
-      let maxFound = 0;
-      existingSnap.docs.forEach((d) => {
-        const sanitized = sanitizeTaskNumber(d.data().taskNumber);
-        if (sanitized !== null && sanitized > maxFound) maxFound = sanitized;
-      });
-      bootstrapBaseline = maxFound;
-      console.log(`[Firestore Diagnostics] Tasks query bootstrap success. maxFound: ${maxFound}`);
-    } catch (err: any) {
-      console.error(`[Firestore Diagnostics] Error querying Tasks for ownerUid: ${currentAuthUid}:`, err);
-      throw new Error(`[Tasks query permission error]: ${err.message || 'Permission denied'}`);
+  // Prepare sanitized payload once outside the transaction (never accept caller advanceDoneAt)
+  const sanitizedTaskPayload: Record<string, unknown> = Object.fromEntries(
+    Object.entries(task).filter(([, value]) => value !== undefined)
+  );
+  if ('itemsDetails' in sanitizedTaskPayload) {
+    const cleanedItems = sanitizeSavedItemDetailRows(sanitizedTaskPayload.itemsDetails);
+    if (cleanedItems.length > 0) {
+      sanitizedTaskPayload.itemsDetails = cleanedItems;
+    } else {
+      delete sanitizedTaskPayload.itemsDetails;
     }
   }
+  delete sanitizedTaskPayload.advanceDoneAt;
+  if (isAdvanceDoneStatus(String(sanitizedTaskPayload.status || ''))) {
+    sanitizedTaskPayload.advanceDoneAt = serverTimestamp();
+  }
 
-  const newTaskRef = doc(collection(db, 'Tasks'));
   let allocatedTaskNumber = 1;
 
-  // Run atomic transaction. Month_Counters acts as the single source of truth and concurrency lock.
-  try {
+  const executeCreateTransaction = async (bootstrapBaseline: number | null) => {
     await runTransaction(db, async (transaction) => {
       const freshCounterSnap = await transaction.get(counterRef);
       let counterLast = 0;
@@ -453,30 +498,17 @@ export async function addTask(task: Omit<TaskItem, 'id'>): Promise<string> {
       if (freshCounterSnap.exists()) {
         const raw = freshCounterSnap.data().lastTaskNumber;
         const sanitized = sanitizeTaskNumber(raw);
-        counterLast = sanitized ?? (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0);
+        counterLast =
+          sanitized ?? (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0);
       } else if (bootstrapBaseline !== null) {
         counterLast = bootstrapBaseline;
+      } else {
+        throw new Error(MISSING_COUNTER_SENTINEL);
       }
 
       allocatedTaskNumber = counterLast + 1;
 
-      // 1. Create task document inside transaction (strip undefined optional fields safely)
-      const sanitizedTaskPayload: Record<string, unknown> = Object.fromEntries(
-        Object.entries(task).filter(([, value]) => value !== undefined)
-      );
-      if ('itemsDetails' in sanitizedTaskPayload) {
-        const cleanedItems = sanitizeSavedItemDetailRows(sanitizedTaskPayload.itemsDetails);
-        if (cleanedItems.length > 0) {
-          sanitizedTaskPayload.itemsDetails = cleanedItems;
-        } else {
-          delete sanitizedTaskPayload.itemsDetails;
-        }
-      }
-      // Never accept a caller-provided advanceDoneAt; stamp serverTimestamp() only if created directly as Advance Done
-      delete sanitizedTaskPayload.advanceDoneAt;
-      if (isAdvanceDoneStatus(String(sanitizedTaskPayload.status || ''))) {
-        sanitizedTaskPayload.advanceDoneAt = serverTimestamp();
-      }
+      // 1. Create task document inside transaction
       transaction.set(newTaskRef, {
         ...sanitizedTaskPayload,
         ownerUid: currentAuthUid,
@@ -486,16 +518,55 @@ export async function addTask(task: Omit<TaskItem, 'id'>): Promise<string> {
       });
 
       // 2. Increment / initialize counter document inside transaction atomically
-      transaction.set(counterRef, {
-        ownerUid: currentAuthUid,
-        monthYear: task.monthYear,
-        lastTaskNumber: allocatedTaskNumber,
-        updatedAt: serverTimestamp(),
-      }, { merge: true });
+      transaction.set(
+        counterRef,
+        {
+          ownerUid: currentAuthUid,
+          monthYear: task.monthYear,
+          lastTaskNumber: allocatedTaskNumber,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
     });
+  };
+
+  // Fast path: single read of Month_Counters inside runTransaction (saves 1 read per task creation).
+  // Only falls back to bootstrapping from existing month Tasks if Month_Counters does not exist yet.
+  try {
+    await executeCreateTransaction(null);
   } catch (err: any) {
-    console.error(`[Firestore Diagnostics] Error executing addTask transaction:`, err);
-    throw new Error(`[Transaction save error]: ${err.message || 'Permission denied'}`);
+    if (err?.message === MISSING_COUNTER_SENTINEL) {
+      let bootstrapBaseline = 0;
+      try {
+        const q = query(
+          collection(db, 'Tasks'),
+          where('ownerUid', '==', currentAuthUid),
+          where('monthYear', '==', task.monthYear)
+        );
+        const existingSnap = await getDocs(q);
+        let maxFound = 0;
+        existingSnap.docs.forEach((d) => {
+          const sanitized = sanitizeTaskNumber(d.data().taskNumber);
+          if (sanitized !== null && sanitized > maxFound) maxFound = sanitized;
+        });
+        bootstrapBaseline = maxFound;
+        console.log(`[Firestore Diagnostics] Tasks query bootstrap success. maxFound: ${maxFound}`);
+      } catch (queryErr: unknown) {
+        console.error(`[Firestore Diagnostics] Error querying Tasks for ownerUid: ${currentAuthUid}:`, queryErr);
+        throw createPreservedFirestoreError('Tasks query error', queryErr);
+      }
+
+      try {
+        await executeCreateTransaction(bootstrapBaseline);
+      } catch (retryErr: unknown) {
+        console.error('[Firestore Diagnostics] Error executing addTask transaction:', retryErr);
+        throw createPreservedFirestoreError('Transaction save error', retryErr);
+      }
+    } else {
+      console.error('[Firestore Diagnostics] Error executing addTask transaction:', err);
+      throw createPreservedFirestoreError('Transaction save error', err);
+    }
   }
 
   logFirestoreOp('Tasks', 'create_transaction_success', currentAuthUid, newTaskRef.id);
